@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<!--
+  Web port of the watch face upload in DaFup (https://github.com/VicGuy/DaFup).
+  License: GPL-3.0, same as DaFup. Ported December 2026; block transfer and CRC taken from a Da Fit capture. Experimental, no warranty.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch face uploader (experimental)</title>
+<style>
+body{font:16px system-ui;background:#111;color:#eee;max-width:480px;margin:auto;padding:16px}
+button,input{font:inherit;width:100%;margin:8px 0;padding:12px;box-sizing:border-box}
+progress{width:100%}pre{white-space:pre-wrap;background:#222;padding:8px;font-size:12px}
+</style></head><body>
+<h3>Watch face uploader (experimental)</h3>
+<p>For MOYOUNG-V2 watches only. Charge the watch, close Da Fit / GoBoult / Gadgetbridge, and keep this screen on. A wrong file may make the watch misbehave.</p>
+<input type="file" id="file" accept=".bin">
+<button id="go">Connect and upload</button>
+<progress id="bar" value="0" max="1"></progress>
+<pre id="log"></pre>
+<script>
+const $ = id => document.getElementById(id);
+const log = t => { $('log').textContent += t + '\n'; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex = s => Uint8Array.from(s.match(/../g), b => parseInt(b, 16));
+const toHex = a => Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+
+async function findChar(server, id) {
+  for (const s of await server.getPrimaryServices()) {
+    try { return await s.getCharacteristic(id); } catch (e) {}
+  }
+  throw new Error('Characteristic 0x' + id.toString(16) + ' not found');
+}
+
+function crc16(bytes) {
+  let c = 0xfeea;
+  for (const b of bytes) {
+    c ^= b << 8;
+    for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xffff;
+  }
+  return c;
+}
+
+async function upload() {
+  const f = $('file').files[0];
+  if (!f) return log('Choose a .bin face file first.');
+  if (!navigator.bluetooth) return log('Web Bluetooth unavailable. Use Chrome on Android over HTTPS.');
+  const data = new Uint8Array(await f.arrayBuffer());
+  if (!data.length) return log('File is empty.');
+  $('go').disabled = true;
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true, optionalServices: [0x180a, 0xfeea, 0xfee7] });
+    const server = await device.gatt.connect();
+    const info = await server.getPrimaryService(0x180a);
+    const man = await (await info.getCharacteristic(0x2a29)).readValue();
+    const name = new TextDecoder().decode(man).replace(/\0/g, '');
+    if (name !== 'MOYOUNG-V2') throw new Error('Not MOYOUNG-V2: ' + name);
+
+    const ctrl = await findChar(server, 0xfee2);
+    const send = await findChar(server, 0xfee6);
+    const ntf = await findChar(server, 0xfee3);
+    const queue = [];
+    ntf.addEventListener('characteristicvaluechanged', e => {
+      const m = toHex(new Uint8Array(e.target.value.buffer));
+      if (m.startsWith('feea200974') || m.startsWith('feea200774')) queue.push(m);
+    });
+    const nextMessage = async () => {
+      for (let t = 0; t < 200; t++) {
+        if (queue.length) return queue.shift();
+        await sleep(50);
+      }
+      throw new Error('Watch stopped responding');
+    };
+    await ntf.startNotifications();
+
+    if (!confirm('Upload ' + f.name + ' (' + data.length + ' bytes)?')) return log('Cancelled.');
+    const start = new Uint8Array(9);
+    start.set(hex('feea200974'));
+    new DataView(start.buffer).setUint32(5, data.length, false);
+    await ctrl.writeValueWithoutResponse(start);
+
+    // The watch asks for one 10240-byte block at a time, then reports a CRC.
+    let next = 0;
+    for (;;) {
+      const m = await nextMessage();
+      if (m.startsWith('feea200974ffff')) {
+        const got = parseInt(m.slice(14, 18), 16);
+        if (next * 10240 < data.length) throw new Error('Watch finished early');
+        if (got !== crc16(data)) throw new Error('CRC mismatch, not activating');
+        break;
+      }
+      const index = parseInt(m.slice(10, 14), 16);
+      if (index !== next) throw new Error('Unexpected block ' + index);
+      const block = data.slice(index * 10240, (index + 1) * 10240);
+      if (!block.length) throw new Error('Watch asked past the end of the file');
+      for (let i = 0; i < block.length; i += 244) {
+        await send.writeValueWithoutResponse(block.slice(i, i + 244));
+        await sleep(30);
+      }
+      next++;
+      $('bar').value = Math.min(next * 10240, data.length) / data.length;
+    }
+    // Same commands, same order, as Da Fit sent after its transfer.
+    for (const c of ['feea20097400000000', 'feea2007bb2400', 'feea2008bb010001',
+        'feea2008bb010402', 'feea2008bb010501', 'feea2008bb010601',
+        'feea200abb0401000000', 'feea20061906', 'feea20068701',
+        'feea2008bb040601', 'feea2007bb0800', 'feea2006b414']) {
+      await ctrl.writeValueWithoutResponse(hex(c));
+      await sleep(150);
+    }
+    log('Staying connected for 10 seconds...');
+    await sleep(10000);
+    log('Done: the watch CRC matched. (v3)');
+  } catch (e) {
+    log('Stopped: ' + e.message);
+  } finally {
+    if (device && device.gatt.connected) device.gatt.disconnect();
+    $('go').disabled = false;
+  }
+}
+$('go').onclick = upload;
+</script></body></html>
