@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<!--
+  Watch face editor (experimental). Browser port of the pack/unpack code in
+  david47k/extrathundertool (GPL-2.0-or-later); same license applies here.
+  Only checked on synthetic faces, not on real watch files. Keep your originals.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch face editor (experimental)</title>
+<style>
+body{font:16px system-ui;background:#111;color:#eee;max-width:640px;margin:auto;padding:16px}
+button,input{font:inherit;padding:8px;box-sizing:border-box}
+input[type=file]{width:100%;margin:8px 0}
+h4{margin:18px 0 6px;border-bottom:1px solid #333}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.t{background:#222;padding:4px;font-size:11px;cursor:pointer;border:1px solid #444}
+.t canvas{display:block;max-width:140px;max-height:140px;image-rendering:pixelated;
+  background:repeating-conic-gradient(#333 0 25%,#444 0 50%) 0 0/10px 10px}
+label{font-size:12px;margin-right:6px}label input{width:64px;padding:4px}
+#dl{width:100%;margin:12px 0;padding:12px}pre{white-space:pre-wrap;background:#222;padding:8px;font-size:12px}
+a{color:#8cf}
+</style></head><body>
+<h3>Watch face editor (experimental)</h3>
+<p><a href="index.html">&larr; Uploader</a> &middot; Open a .bin, tap an image to replace it, change positions, then download the new .bin and upload it with the uploader. Keep your original file.</p>
+<input type="file" id="file" accept=".bin">
+<button id="dl" disabled>Download edited .bin</button>
+<pre id="log"></pre>
+<div id="ui"></div>
+<script>
+/*CORE*/
+const ELS = (() => {
+  const N = n => [['u8','digit_set'],['u8','align'],['u16','x'],['u16','y'],['bytes',n,'unknown']];
+  return {
+    0:['image',[['u16','x'],['u16','y'],['img','img']]],
+    2:['time_num',[['bytes',4,'digit_sets'],['u16a',8,'xys'],['bytes',12,'unknown']]],
+    4:['day_name',[['u8','n_type'],['u16','x'],['u16','y'],['imgs',7,'imgs']]],
+    5:['battery_fill',[['u16','x'],['u16','y'],['img','img'],['u8','x1'],['u8','y1'],['u8','x2'],['u8','y2'],
+       ['u32','unknown0'],['u32','unknown1'],['img','img1'],['img','img2']]],
+    6:['heart_rate_num',N(18)], 7:['steps_num',N(18)], 9:['kcal_num',N(11)],
+    10:['time_hand',[['u8','h_type'],['u16','unknown_x'],['u16','unknown_y'],['img','img'],['u16','x'],['u16','y']]],
+    13:['day_num',[['u8','digit_set'],['u8','align'],['u16a',4,'xys']]],
+    15:['month_num',[['u8','digit_set'],['u8','align'],['u16a',4,'xys']]],
+    18:['bar_display',(b,o)=>[['u8','b_type'],['u8','count'],['u16','x'],['u16','y'],['imgs',b.getUint8(o+1),'imgs']]],
+    27:['weather',(b,o)=>[['u8','count'],['u16','x'],['u16','y'],['imgs',b.getUint8(o),'imgs']]],
+    29:['unknown29',[['u8','unknown']]],
+    35:['dash',[['img','img']]],
+  };
+})();
+const tsz = t => ({u8:1,u16:2,u32:4,img:8})[t[0]] || ({bytes:t[1],u16a:t[1]*2,imgs:t[1]*8})[t[0]];
+const tname = t => (t[0]==='bytes'||t[0]==='u16a'||t[0]==='imgs') ? t[2] : t[1];
+
+function decodeRle(raw, w, h) {
+  const out = new Uint8Array(w*h*3), dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  let q = 0;
+  for (let y = 0; y < h; y++) {
+    const lo = dv.getUint16(y*4, true), hi = dv.getUint16(y*4+2, true);
+    let i = lo + ((hi & 31) << 16); const end = i + (hi >> 5);
+    while (i < end) {
+      const c = raw[i++];
+      if (c & 128) { for (let k = c & 127; k > 0; k--) { out[q++]=raw[i]; out[q++]=raw[i+1]; out[q++]=raw[i+2]; } i += 3; }
+      else { const n = c*3; out.set(raw.subarray(i, i+n), q); q += n; i += n; }
+    }
+    if (q !== (y+1)*w*3) throw new Error('bad RLE row ' + y);
+  }
+  return out;
+}
+function encRow(r) {
+  const rw = r.length, out = [];
+  const eq = (a,b) => r[a]===r[b] && r[a+1]===r[b+1] && r[a+2]===r[b+2];
+  const cp = (s,e) => { for (let i = s; i < e; i++) out.push(r[i]); };
+  let off = 0;
+  while (off <= rw - 9) {
+    if (eq(off,off+3) && eq(off+3,off+6)) {
+      const rp = off; let cnt = 2; off += 6;
+      while (cnt < 127 && eq(rp, off)) { cnt++; off += 3; if (off > rw - 3) break; }
+      out.push(128|cnt, r[rp], r[rp+1], r[rp+2]);
+    } else {
+      let start = off, cnt = 0;
+      while (cnt < 127 && !(eq(off,off+3) && eq(off+3,off+6))) {
+        cnt++; off += 3;
+        if (off > rw - 9) {
+          while (off < rw) { if (cnt === 127) { out.push(cnt); cp(start,off); cnt = 0; start = off; } cnt++; off += 3; }
+          break;
+        }
+      }
+      out.push(cnt); cp(start, off);
+    }
+  }
+  const count = ((rw - off) / 3) | 0;
+  if (count > 0) { out.push(count); cp(off, rw); }
+  return out;
+}
+function encodeRle(px, w, h) {
+  const rows = []; let dest = h*4, total = h*4;
+  const hdr = new Uint8Array(h*4), dv = new DataView(hdr.buffer);
+  for (let y = 0; y < h; y++) {
+    const r = encRow(px.subarray(y*w*3, (y+1)*w*3));
+    if (r.length > 0x7FF) throw new Error('row ' + y + ' too complex (' + r.length + ' bytes)');
+    dv.setUint16(y*4, dest & 0xFFFF, true);
+    dv.setUint16(y*4+2, ((r.length << 5) | (dest >> 16)) & 0xFFFF, true);
+    rows.push(r); dest += r.length; total += r.length;
+  }
+  const out = new Uint8Array(total); out.set(hdr);
+  let p = h*4; for (const r of rows) { out.set(r, p); p += r.length; }
+  return out;
+}
+const rgbaTo8565 = (d, n) => { const o = new Uint8Array(n*3);
+  for (let i = 0; i < n; i++) { const r=d[i*4], g=d[i*4+1], b=d[i*4+2];
+    const p = ((r&0xF8)<<8)|((g&0xFC)<<3)|(b>>3); o[i*3]=d[i*4+3]; o[i*3+1]=p>>8; o[i*3+2]=p&255; } return o; };
+const to8888 = (px, n) => { const o = new Uint8ClampedArray(n*4);
+  for (let i = 0; i < n; i++) { const p = (px[i*3+1]<<8)|px[i*3+2], r=p>>11, g=(p>>5)&63, b=p&31;
+    o[i*4]=(r<<3)|(r>>2); o[i*4+1]=(g<<2)|(g>>4); o[i*4+2]=(b<<3)|(b>>2); o[i*4+3]=px[i*3]; } return o; };
+
+function imgAt(buf, dv, o) {
+  const off = dv.getUint32(o,true), w = dv.getUint16(o+4,true), h = dv.getUint16(o+6,true);
+  const last = off + h*4 - 4, lo = dv.getUint16(last,true), ls = dv.getUint16(last+2,true);
+  const total = lo + ((ls & 31) << 16) + (ls >> 5);
+  return { w, h, ow: w, oh: h, raw: new Uint8Array(buf.slice(off, off + total)) };
+}
+function parse(buf) {
+  const b = new Uint8Array(buf), dv = new DataView(buf);
+  const f = { api: dv.getUint16(0,true), unk: dv.getUint16(2,true), preview: imgAt(buf, dv, 4), digits: [], els: [] };
+  const dOff = dv.getUint16(12,true), eOff = dv.getUint16(14,true);
+  if (dOff) {
+    if (dv.getUint16(dOff,true) !== 0x0101) throw new Error('unexpected digits header');
+    for (let o = dOff + 2, n = 0; o < eOff; o += 83, n++) {
+      if (b[o] !== n) throw new Error('digit set index mismatch');
+      const imgs = []; for (let i = 0; i < 10; i++) imgs.push(imgAt(buf, dv, o + 1 + 8*i));
+      f.digits.push({ unk: dv.getUint16(o+81,true), imgs });
+    }
+  }
+  for (let o = eOff; b[o] !== 0; ) {
+    const id = b[o+1], def = ELS[id];
+    if (!def) throw new Error('unknown element type ' + id + ' (face not supported)');
+    let lay = def[1]; if (typeof lay === 'function') lay = lay(dv, o+2);
+    const el = { id, name: def[0], lay, v: {}, im: {} };
+    let p = o + 2;
+    for (const t of lay) {
+      const k = t[0], nm = tname(t);
+      if (k==='u8') el.v[nm] = b[p]; else if (k==='u16') el.v[nm] = dv.getUint16(p,true);
+      else if (k==='u32') el.v[nm] = dv.getUint32(p,true);
+      else if (k==='bytes') el.v[nm] = b.slice(p, p+t[1]);
+      else if (k==='u16a') { el.v[nm] = []; for (let i = 0; i < t[1]; i++) el.v[nm].push(dv.getUint16(p+2*i,true)); }
+      else if (k==='img') el.im[nm] = imgAt(buf, dv, p);
+      else if (k==='imgs') { el.im[nm] = []; for (let i = 0; i < t[1]; i++) el.im[nm].push(imgAt(buf, dv, p+8*i)); }
+      p += tsz(t);
+    }
+    f.els.push(el); o = p;
+  }
+  return f;
+}
+function pack(f) {
+  const dn = f.digits.length, dhs = dn ? 2 + 83*dn : 0;
+  let total = 16 + dhs + 2;
+  for (const el of f.els) total += 2 + el.lay.reduce((s,t) => s + tsz(t), 0);
+  const align = (4 - total % 4) % 4; let boff = total + align; const blobs = [];
+  const add = img => {
+    const h = new Uint8Array(8), d = new DataView(h.buffer);
+    d.setUint32(0, boff, true); d.setUint16(4, img.w, true); d.setUint16(6, img.h, true);
+    const c = new Uint8Array(img.raw.length + (4 - img.raw.length % 4) % 4).fill(255);
+    c.set(img.raw); blobs.push(c); boff += c.length; return h;
+  };
+  const E = [], D = [];
+  const w8 = (a, v) => a.push(v & 255), w16 = (a, v) => a.push(v & 255, (v >> 8) & 255),
+        w32 = (a, v) => a.push(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255);
+  for (const el of f.els) {
+    E.push(1, el.id);
+    for (const t of el.lay) {
+      const k = t[0], nm = tname(t);
+      if (k==='u8') w8(E, el.v[nm]); else if (k==='u16') w16(E, el.v[nm]); else if (k==='u32') w32(E, el.v[nm]);
+      else if (k==='bytes') E.push(...el.v[nm]); else if (k==='u16a') el.v[nm].forEach(v => w16(E, v));
+      else if (k==='img') E.push(...add(el.im[nm])); else if (k==='imgs') el.im[nm].forEach(i => E.push(...add(i)));
+    }
+  }
+  E.push(0, 0);
+  if (dn) { w16(D, 0x0101); f.digits.forEach((d, n) => { D.push(n); d.imgs.forEach(i => D.push(...add(i))); w16(D, d.unk); }); }
+  const pOff = boff, pv = add(f.preview), H = [];
+  w16(H, f.api); w16(H, f.unk); w32(H, pOff); w16(H, f.preview.w); w16(H, f.preview.h);
+  w16(H, dn ? 16 : 0); w16(H, 16 + dhs);
+  const head = [...H, ...D, ...E];
+  if (head.length !== total) throw new Error('header size mismatch');
+  const out = new Uint8Array(boff); out.set(head);
+  let p = total + align; for (const c of blobs) { out.set(c, p); p += c.length; }
+  return out;
+}
+/*END*/
+
+const $ = id => document.getElementById(id);
+let face = null, fname = 'face.bin';
+const log = t => { $('log').textContent = t; };
+
+function draw(c, img) {
+  c.width = img.w; c.height = img.h;
+  try { c.getContext('2d').putImageData(new ImageData(to8888(decodeRle(img.raw, img.w, img.h), img.w*img.h), img.w, img.h), 0, 0); }
+  catch (e) { c.title = 'cannot render: ' + e.message; }
+}
+function thumb(img, label) {
+  const d = document.createElement('div'); d.className = 't';
+  const c = document.createElement('canvas'), cap = document.createElement('div');
+  const cap_ = () => { cap.textContent = label + ' ' + img.w + 'x' + img.h + (img.w !== img.ow || img.h !== img.oh ? ' (was ' + img.ow + 'x' + img.oh + ')' : ''); };
+  draw(c, img); cap_(); d.append(c, cap);
+  d.onclick = () => {
+    const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*';
+    fi.onchange = async () => {
+      try {
+        const bm = await createImageBitmap(fi.files[0]);
+        const cv = document.createElement('canvas'); cv.width = bm.width; cv.height = bm.height;
+        const cx = cv.getContext('2d'); cx.drawImage(bm, 0, 0);
+        const id = cx.getImageData(0, 0, bm.width, bm.height);
+        img.raw = encodeRle(rgbaTo8565(id.data, bm.width*bm.height), bm.width, bm.height);
+        img.w = bm.width; img.h = bm.height; draw(c, img); cap_();
+        log('Replaced ' + label + '. Keep the same size unless you also move/resize the element.');
+      } catch (e) { log('Replace failed: ' + e.message); }
+    };
+    fi.click();
+  };
+  return d;
+}
+function field(obj, key, isArr) {
+  const l = document.createElement('label'), i = document.createElement('input');
+  l.textContent = key + ' '; i.value = isArr ? obj[key].join(',') : obj[key];
+  if (isArr) i.style.width = '140px'; else i.type = 'number';
+  i.oninput = () => { obj[key] = isArr ? i.value.split(',').map(s => Number(s) || 0) : Number(i.value) || 0; };
+  l.append(i); return l;
+}
+function section(title) {
+  const h = document.createElement('h4'); h.textContent = title;
+  const r = document.createElement('div'); r.className = 'row'; $('ui').append(h, r); return r;
+}
+function build() {
+  $('ui').textContent = '';
+  section('Preview').append(thumb(face.preview, 'preview'));
+  face.digits.forEach((d, n) => { const r = section('Digit set ' + n); d.imgs.forEach((im, i) => r.append(thumb(im, String(i)))); });
+  face.els.forEach((el, k) => {
+    const r = section('#' + k + ' ' + el.name);
+    for (const [nm, v] of Object.entries(el.v)) {
+      if (nm === 'count' || v instanceof Uint8Array || nm.startsWith('unknown')) continue;
+      r.append(field(el.v, nm, Array.isArray(v)));
+    }
+    for (const [nm, v] of Object.entries(el.im)) (Array.isArray(v) ? v : [v]).forEach((im, i) => r.append(thumb(im, nm + (Array.isArray(v) ? i : ''))));
+  });
+}
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  try {
+    face = parse(await f.arrayBuffer()); fname = f.name.replace(/\.bin$/i, '') + '_edited.bin';
+    build(); $('dl').disabled = false;
+    log('Loaded ' + f.name + ': ' + face.els.length + ' elements, ' + face.digits.length + ' digit sets.');
+  } catch (e) { face = null; $('dl').disabled = true; $('ui').textContent = ''; log('Cannot read this face: ' + e.message); }
+};
+$('dl').onclick = () => {
+  try {
+    const out = pack(face), chk = parse(out.buffer.slice(0));
+    if (chk.els.length !== face.els.length) throw new Error('self-check failed');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'application/octet-stream' }));
+    a.download = fname; a.click();
+    log('Saved ' + fname + ' (' + out.length + ' bytes). Self-check passed. Upload it with the uploader.');
+  } catch (e) { log('Pack failed: ' + e.message); }
+};
+</script></body></html>
