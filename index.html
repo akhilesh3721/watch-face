@@ -14,6 +14,7 @@ progress{width:100%}pre{white-space:pre-wrap;background:#222;padding:8px;font-si
 <h3>Watch face uploader (experimental)</h3>
 <p>For MOYOUNG-V2 watches only. Charge the watch, close Da Fit / GoBoult / Gadgetbridge, and keep this screen on. A wrong file may make the watch misbehave.</p>
 <input type="file" id="file" accept=".bin">
+<label>Face ID (26869 belongs to working face.bin)<input type="number" id="faceid" value="26869" min="1"></label>
 <button id="go">Connect and upload</button>
 <progress id="bar" value="0" max="1"></progress>
 <pre id="log"></pre>
@@ -131,17 +132,21 @@ async function upload() {
       next++;
       $('bar').value = Math.min(next * 10240, data.length) / data.length;
     }
-    // Finishing steps as in github.com/mischamol/magic3watch.
+    // Confirm, then register the face ID. Da Fit sends B4 11 after each transfer;
+    // see also github.com/Waseem-Almoliky/c29-facehub.
     await ctrl.writeValueWithoutResponse(hex('feea20097400000000'));
-    await sleep(1400);
-    await ctrl.writeValueWithoutResponse(hex('feea200529'));
-    await sleep(1000);
+    await sleep(2000);
+    const reg = new Uint8Array(10);
+    reg.set(hex('feea200ab411'));
+    new DataView(reg.buffer).setUint32(6, Number($('faceid').value), true);
+    await ctrl.writeValueWithoutResponse(reg);
+    await sleep(1500);
     await ctrl.writeValueWithoutResponse(hex('feea20061906'));
-    await sleep(700);
+    await sleep(1500);
     await ctrl.writeValueWithoutResponse(hex('feea200529'));
     await sleep(1500);
     keep = true;
-    log('Done: the watch CRC matched. (v7) Still connected: check the watch, then close this tab.');
+    log('Done: the watch CRC matched. (v8) Still connected: check the watch, then close this tab.');
   } catch (e) {
     log('Stopped: ' + e.message);
   } finally {
