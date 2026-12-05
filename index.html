@@ -59,13 +59,8 @@ async function upload() {
 
     try {
       const bat = await (await findChar(server, 0x2a19)).readValue();
-      const pct = bat.getUint8(0);
-      log('Watch battery: ' + pct + '%');
-      if (pct < 50) throw new Error('LOWBAT');
-    } catch (e) {
-      if (e.message === 'LOWBAT') throw new Error('Charge the watch to at least 50% first.');
-      log('Battery level unreadable; make sure it is over 50%.');
-    }
+      log('Watch battery: ' + bat.getUint8(0) + '%');
+    } catch (e) { log('Battery level unreadable.'); }
     const ctrl = await findChar(server, 0xfee2);
     const send = await findChar(server, 0xfee6);
     const ntf = await findChar(server, 0xfee3);
@@ -146,7 +141,7 @@ async function upload() {
     await ctrl.writeValueWithoutResponse(hex('feea200529'));
     await sleep(1500);
     keep = true;
-    log('Done: the watch CRC matched. (v6) Still connected: check the watch, then close this tab.');
+    log('Done: the watch CRC matched. (v7) Still connected: check the watch, then close this tab.');
   } catch (e) {
     log('Stopped: ' + e.message);
   } finally {
