@@ -57,6 +57,15 @@ async function upload() {
     const name = new TextDecoder().decode(man).replace(/\0/g, '');
     if (name !== 'MOYOUNG-V2') throw new Error('Not MOYOUNG-V2: ' + name);
 
+    try {
+      const bat = await (await findChar(server, 0x2a19)).readValue();
+      const pct = bat.getUint8(0);
+      log('Watch battery: ' + pct + '%');
+      if (pct < 50) throw new Error('LOWBAT');
+    } catch (e) {
+      if (e.message === 'LOWBAT') throw new Error('Charge the watch to at least 50% first.');
+      log('Battery level unreadable; make sure it is over 50%.');
+    }
     const ctrl = await findChar(server, 0xfee2);
     const send = await findChar(server, 0xfee6);
     const ntf = await findChar(server, 0xfee3);
@@ -64,6 +73,7 @@ async function upload() {
     ntf.addEventListener('characteristicvaluechanged', e => {
       const m = toHex(new Uint8Array(e.target.value.buffer));
       if (m.startsWith('feea200974') || m.startsWith('feea200774')) queue.push(m);
+      if (m.startsWith('feea200629')) log('Active face reported: ' + parseInt(m.slice(10, 12), 16));
     });
     const nextMessage = async () => {
       for (let t = 0; t < 200; t++) {
@@ -114,22 +124,29 @@ async function upload() {
       const block = data.slice(index * 10240, (index + 1) * 10240);
       if (!block.length) throw new Error('Watch asked past the end of the file');
       for (let i = 0; i < block.length; i += 244) {
-        await send.writeValueWithoutResponse(block.slice(i, i + 244));
-        await sleep(30);
+        const part = block.slice(i, i + 244);
+        if (send.properties && send.properties.write) {
+          await send.writeValueWithResponse(part);
+          await sleep(3);
+        } else {
+          await send.writeValueWithoutResponse(part);
+          await sleep(20);
+        }
       }
       next++;
       $('bar').value = Math.min(next * 10240, data.length) / data.length;
     }
-    // Same commands, same order, as Da Fit sent after its transfer.
-    for (const c of ['feea20097400000000', 'feea2007bb2400', 'feea2008bb010001',
-        'feea2008bb010402', 'feea2008bb010501', 'feea2008bb010601',
-        'feea200abb0401000000', 'feea20061906', 'feea20068701',
-        'feea2008bb040601', 'feea2007bb0800', 'feea2006b414']) {
-      await ctrl.writeValueWithoutResponse(hex(c));
-      await sleep(150);
-    }
+    // Finishing steps as in github.com/mischamol/magic3watch.
+    await ctrl.writeValueWithoutResponse(hex('feea20097400000000'));
+    await sleep(1400);
+    await ctrl.writeValueWithoutResponse(hex('feea200529'));
+    await sleep(1000);
+    await ctrl.writeValueWithoutResponse(hex('feea20061906'));
+    await sleep(700);
+    await ctrl.writeValueWithoutResponse(hex('feea200529'));
+    await sleep(1500);
     keep = true;
-    log('Done: the watch CRC matched. (v5) Still connected: check the watch, then close this tab.');
+    log('Done: the watch CRC matched. (v6) Still connected: check the watch, then close this tab.');
   } catch (e) {
     log('Stopped: ' + e.message);
   } finally {
