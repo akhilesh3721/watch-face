@@ -75,10 +75,24 @@ async function upload() {
     await ntf.startNotifications();
 
     if (!confirm('Upload ' + f.name + ' (' + data.length + ' bytes)?')) return log('Cancelled.');
+    const sendAll = async list => {
+      for (const c of list) {
+        await ctrl.writeValueWithoutResponse(hex(c));
+        await sleep(140);
+      }
+    };
+    // Requests Da Fit made just before starting.
+    await sendAll(['feea2006b206', 'feea200539', 'feea20052f', 'feea20063b03',
+      'feea20058e', 'feea20052b', 'feea2006ba01']);
+    await sleep(500);
     const start = new Uint8Array(9);
     start.set(hex('feea200974'));
     new DataView(start.buffer).setUint32(5, data.length, false);
     await ctrl.writeValueWithoutResponse(start);
+    await sleep(140);
+    // Requests Da Fit made right after starting (one settings write left out).
+    await sendAll(['feea200625ff', 'feea200585', 'feea20068702', 'feea20058d',
+      'feea20068703', 'feea20058c', 'feea2006f200']);
 
     // The watch asks for one 10240-byte block at a time, then reports a CRC.
     let next = 0;
@@ -111,7 +125,7 @@ async function upload() {
     }
     log('Staying connected for 10 seconds...');
     await sleep(10000);
-    log('Done: the watch CRC matched. (v3)');
+    log('Done: the watch CRC matched. (v4)');
   } catch (e) {
     log('Stopped: ' + e.message);
   } finally {
