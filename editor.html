@@ -22,6 +22,11 @@ a{color:#8cf}
 #live{display:none;position:sticky;top:0;background:#111;text-align:center;padding:6px 0;z-index:2}
 #live canvas{height:34vh;border-radius:18px;border:1px solid #444}
 #live div{font-size:11px;color:#999}
+#live canvas{touch-action:none}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:13px}
+.bar input[type=range]{width:110px;padding:0}.bar select,.bar input[type=number]{padding:4px;width:auto}
+.bar button{padding:6px 10px}
+.panel{background:#1a1a1a;border:1px solid #333;padding:6px;margin:6px 0;width:100%}
 summary{margin:14px 0 6px;border-bottom:1px solid #333;font-weight:bold;padding:6px 0}
 .t button{font-size:11px;padding:2px 6px;display:block;margin-top:2px}
 .opt{display:block;margin:6px 0;font-size:13px}
@@ -32,8 +37,9 @@ summary{margin:14px 0 6px;border-bottom:1px solid #333;font-weight:bold;padding:
 <label class="opt"><input type="checkbox" id="keep" checked> Keep the file size (may lower picture detail)</label>
 <label class="opt"><input type="checkbox" id="prev" checked> Update the small preview picture when saving</label>
 <button id="dl" disabled>Download edited .bin</button>
+<div class="bar"><button id="reset" disabled>Reset everything</button><span id="info"></span></div>
 <pre id="log"></pre>
-<div id="live"><canvas width="240" height="283"></canvas><div>Rough preview with sample values. The watch may place numbers differently.</div></div>
+<div id="live"><canvas width="240" height="283"></canvas><div>Drag things on the preview to move them. Sample values, rough layout. The watch may place numbers differently.</div></div>
 <div id="ui"></div>
 <script>
 /*CORE*/
@@ -43,8 +49,10 @@ const ELS = (() => {
     0:['image',[['u16','x'],['u16','y'],['img','img']]],
     2:['time_num',[['bytes',4,'digit_sets'],['u16a',8,'xys'],['bytes',12,'unknown']]],
     4:['day_name',[['u8','n_type'],['u16','x'],['u16','y'],['imgs',7,'imgs']]],
-    5:['battery_fill',[['u16','x'],['u16','y'],['img','img'],['u8','x1'],['u8','y1'],['u8','x2'],['u8','y2'],
-       ['u32','unknown0'],['u32','unknown1'],['img','img1'],['img','img2']]],
+    5:['battery_fill',()=>animCount===null?[['u16','x'],['u16','y'],['img','img'],['u8','x1'],['u8','y1'],['u8','x2'],['u8','y2'],
+       ['u32','unknown0'],['u32','unknown1'],['img','img1'],['img','img2']]:
+       [['u16','x'],['u16','y'],['u16','w'],['u16','h'],['offs',animCount,'frames']]],
+    46:['anim_info',[['u8','unknown_a'],['u8','nframes'],['u8','unknown_b']]],
     6:['heart_rate_num',N(18)], 7:['steps_num',N(18)], 9:['kcal_num',(b,o)=>N(b.getUint8(o+15)===1?9:11)],
     14:['month_name',[['u16','x'],['u16','y'],['imgs',12,'imgs']]],
     20:['unknown20',[['bytes',5,'unknown'],['imgs',2,'imgs']]],
@@ -57,8 +65,9 @@ const ELS = (() => {
     35:['dash',[['img','img']]],
   };
 })();
-const tsz = t => ({u8:1,u16:2,u32:4,img:8})[t[0]] || ({bytes:t[1],u16a:t[1]*2,imgs:t[1]*8})[t[0]];
-const tname = t => (t[0]==='bytes'||t[0]==='u16a'||t[0]==='imgs') ? t[2] : t[1];
+let animCount = null;
+const tsz = t => ({u8:1,u16:2,u32:4,img:8})[t[0]] || ({bytes:t[1],u16a:t[1]*2,imgs:t[1]*8,offs:t[1]*4})[t[0]];
+const tname = t => (t[0]==='bytes'||t[0]==='u16a'||t[0]==='imgs'||t[0]==='offs') ? t[2] : t[1];
 
 function decodeRle(raw, w, h) {
   const out = new Uint8Array(w*h*3), dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -138,25 +147,31 @@ const to8888 = (px, n) => { const o = new Uint8ClampedArray(n*4);
   for (let i = 0; i < n; i++) { const p = (px[i*3+1]<<8)|px[i*3+2], r=p>>11, g=(p>>5)&63, b=p&31;
     o[i*4]=(r<<3)|(r>>2); o[i*4+1]=(g<<2)|(g>>4); o[i*4+2]=(b<<3)|(b>>2); o[i*4+3]=px[i*3]; } return o; };
 
+function mkImg(buf, dv, off, w, h, pos, extra) {
+  const last = off + h*4 - 4, lo = dv.getUint16(last,true), ls = dv.getUint16(last+2,true);
+  const total = lo + ((ls & 31) << 16) + (ls >> 5);
+  if (off + total > buf.byteLength) throw new Error('image data outside the file');
+  const raw = new Uint8Array(buf.slice(off, off + total));
+  return Object.assign({ w, h, ow: w, oh: h, raw, orig: raw, off, pos }, extra);
+}
 function imgAt(buf, dv, o, plain) {
   const off = dv.getUint32(o,true), w = dv.getUint16(o+4,true), h = dv.getUint16(o+6,true);
   if (plain) { // the 'dash' image is stored uncompressed, with no row table
     const px = new Uint8Array(buf.slice(off, off + w*h*3));
     return { w, h, ow: w, oh: h, raw: px, orig: px, off, pos: o, plain };
   }
-  const last = off + h*4 - 4, lo = dv.getUint16(last,true), ls = dv.getUint16(last+2,true);
-  const total = lo + ((ls & 31) << 16) + (ls >> 5);
-  if (off + total > buf.byteLength) throw new Error('image data outside the file');
-  const raw = new Uint8Array(buf.slice(off, off + total));
-  return { w, h, ow: w, oh: h, raw, orig: raw, off, pos: o };
+  return mkImg(buf, dv, off, w, h, o);
 }
 function parse(buf) {
   const b = new Uint8Array(buf), dv = new DataView(buf);
-  const f = { src: b.slice(), preview: imgAt(buf, dv, 4), digits: [], els: [] };
+  animCount = null;
+  const f = { src: b.slice(), preview: imgAt(buf, dv, 4), digits: [], els: [], api: dv.getUint16(0,true) };
   const dOff = dv.getUint16(12,true), eOff = dv.getUint16(14,true);
   if (dOff) {
-    if (dv.getUint16(dOff,true) !== 0x0101) throw new Error('unexpected digits header');
-    for (let o = dOff + 2, n = 0; o < eOff; o += 83, n++) {
+    const len = eOff - dOff;
+    const hd = (len - 2) % 83 === 0 ? 2 : (len - 10) % 83 === 0 ? 10 : -1;
+    if (hd < 0) throw new Error('unexpected digits section size');
+    for (let o = dOff + hd, n = 0; o < eOff; o += 83, n++) {
       if (b[o] !== n) throw new Error('digit set index mismatch');
       const imgs = []; for (let i = 0; i < 10; i++) imgs.push(imgAt(buf, dv, o + 1 + 8*i));
       f.digits.push({ imgs });
@@ -176,8 +191,12 @@ function parse(buf) {
       else if (k==='u16a') { el.v[nm] = []; for (let i = 0; i < t[1]; i++) el.v[nm].push(dv.getUint16(p+2*i,true)); }
       else if (k==='img') el.im[nm] = imgAt(buf, dv, p, id === 35);
       else if (k==='imgs') { el.im[nm] = []; for (let i = 0; i < t[1]; i++) el.im[nm].push(imgAt(buf, dv, p+8*i)); }
+      else if (k==='offs') { el.im[nm] = []; for (let i = 0; i < t[1]; i++)
+        el.im[nm].push(mkImg(buf, dv, dv.getUint32(p+4*i,true), el.v.w, el.v.h, p+4*i, { offOnly: true })); }
       p += tsz(t);
     }
+    if (id === 46) animCount = el.v.nframes;
+    if (id === 5 && animCount !== null) el.name = 'animation';
     f.els.push(el); o = p;
   }
   return f;
@@ -204,11 +223,29 @@ function pack(f) {
       const pad = (4 - end % 4) % 4;
       extra.push([end + pad, im.raw]); off = end + pad; end = off + im.raw.length;
     }
-    dv.setUint32(im.pos, off, true); dv.setUint16(im.pos+4, im.w, true); dv.setUint16(im.pos+6, im.h, true);
+    dv.setUint32(im.pos, off, true); if (!im.offOnly) { dv.setUint16(im.pos+4, im.w, true); dv.setUint16(im.pos+6, im.h, true); }
   }
   const out = new Uint8Array(end); out.set(head);
   for (const [o, raw] of extra) out.set(raw, o);
   return out;
+}
+// Change the number of frames in an animation: the frame table grows or shrinks, so everything after it moves.
+function setFrames(f, el, n) {
+  const fr = el.im.frames, old = fr.length; if (n === old) return;
+  const tab = el.at.frames, cut = tab + old*4, d = (n - old)*4;
+  const src = new Uint8Array(f.src.length + d);
+  if (d > 0) { src.set(f.src.subarray(0, cut)); src.set(f.src.subarray(cut), cut + d); }
+  else { src.set(f.src.subarray(0, tab + n*4)); src.set(f.src.subarray(cut), tab + n*4); }
+  f.src = src;
+  const all = allImgs(f);
+  for (const im of all) { if (im.pos >= cut) im.pos += d; if (im.off >= cut) im.off += d; }
+  for (const e of f.els) for (const k in e.at) if (e.at[k] >= cut) e.at[k] += d;
+  if (n < old) fr.length = n;
+  for (let i = old; i < n; i++) { const z = new Uint8Array(0);
+    fr.push({ w: el.v.w, h: el.v.h, ow: el.v.w, oh: el.v.h, raw: z, orig: z, off: -1, pos: tab + 4*i, offOnly: true }); }
+  const info = f.els.find(e => e.id === 46); if (info) info.v.nframes = n;
+  const dv = new DataView(src.buffer);
+  for (const im of allImgs(f)) if (im.off >= 0) dv.setUint32(im.pos, im.off, true);
 }
 /*END*/
 
@@ -216,43 +253,46 @@ const $ = id => document.getElementById(id);
 let face = null, fname = 'face.bin';
 const log = t => { $('log').textContent = t; };
 
-function pixels(img) {
-  const c = document.createElement('canvas'); c.width = img.w; c.height = img.h;
-  c.getContext('2d').putImageData(new ImageData(to8888(decodeRle(img.raw, img.w, img.h), img.w*img.h), img.w, img.h), 0, 0);
-  return c;
+const px8888 = (raw, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').putImageData(new ImageData(to8888(decodeRle(raw, w, h), w*h), w, h), 0, 0); return c; };
+function pixels(img) { // cached while the picture is unchanged
+  if (img._r !== img.raw || img._w !== img.w || img._h !== img.h) { img._c = px8888(img.raw, img.w, img.h); img._r = img.raw; img._w = img.w; img._h = img.h; }
+  return img._c;
 }
 function draw(c, img) {
   c.width = img.w; c.height = img.h;
-  try { c.getContext('2d').drawImage(pixels(img), 0, 0); }
-  catch (e) { c.title = 'cannot render: ' + e.message; }
+  try { c.getContext('2d').drawImage(pixels(img), 0, 0); } catch (e) { c.title = 'cannot render: ' + e.message; }
 }
-// Draws the face with sample values (10:09, Sunday 6 Dec).
+const ready = im => im && !im.plain && im.w && im.h && im.raw.length;
+let tick = 0, hits = [], shows = [], fields = [];
+// Draws the face with sample values (10:09, Sunday 6 Dec) and remembers where things are, for dragging.
 function compose() {
   const c = document.createElement('canvas'); c.width = 240; c.height = 283;
-  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 240, 283);
-  const put = (im, x, y) => { if (im && !im.plain && im.w && im.h) try { g.drawImage(pixels(im), x, y); } catch (e) {} };
-  const number = (set, text, x, y, align) => {
-    const d = face.digits[set]; if (!d) return;
-    const list = [...text].map(ch => d.imgs[+ch]), total = list.reduce((n, i) => n + i.w, 0);
-    if (align === 1) x -= total; else if (align === 2) x -= total >> 1;
-    for (const im of list) { put(im, x, y); x += im.w; }
+  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 240, 283); hits = [];
+  const put = (im, x, y, el, big) => { if (ready(im)) try { g.drawImage(pixels(im), x, y); if (!big) hits.push({ el, x, y, w: im.w, h: im.h }); } catch (e) {} };
+  const number = (el, text) => {
+    const d = face.digits[el.v.digit_set]; if (!d) return;
+    let x = el.v.x; const list = [...text].map(ch => d.imgs[+ch]), total = list.reduce((n, i) => n + i.w, 0);
+    if (el.v.align === 1) x -= total; else if (el.v.align === 2) x -= total >> 1;
+    for (const im of list) { put(im, x, el.v.y, el); x += im.w; }
   };
   for (const el of face.els) {
     const v = el.v, m = el.im;
-    if (el.name === 'image') put(m.img, v.x, v.y);
+    if (el.name === 'image') put(m.img, v.x, v.y, el, isBg(el));
     else if (el.name === 'time_num') [1,0,0,9].forEach((n, i) => {
       const d = face.digits[face.src[el.at.digit_sets + i]];
-      if (d) put(d.imgs[n], v.xys[i*2], v.xys[i*2+1]); });
+      if (d) put(d.imgs[n], v.xys[i*2], v.xys[i*2+1], el); });
     else if (el.name === 'day_num' || el.name === 'month_num') {
       const t = el.name === 'day_num' ? '06' : '12', d = face.digits[v.digit_set];
-      if (d) [...t].forEach((ch, i) => put(d.imgs[+ch], v.xys[i*2], v.xys[i*2+1]));
+      if (d) [...t].forEach((ch, i) => put(d.imgs[+ch], v.xys[i*2], v.xys[i*2+1], el));
     }
-    else if (el.name === 'heart_rate_num') number(v.digit_set, '72', v.x, v.y, v.align);
-    else if (el.name === 'steps_num') number(v.digit_set, '5280', v.x, v.y, v.align);
-    else if (el.name === 'kcal_num') number(v.digit_set, '210', v.x, v.y, v.align);
-    else if (el.name === 'day_name') put(m.imgs[0], v.x, v.y);
-    else if (el.name === 'month_name') put(m.imgs[11], v.x, v.y);
-    else if (el.name === 'weather') put(m.imgs[0], v.x, v.y);
+    else if (el.name === 'heart_rate_num') number(el, '72');
+    else if (el.name === 'steps_num') number(el, '5280');
+    else if (el.name === 'kcal_num') number(el, '210');
+    else if (el.name === 'day_name') put(m.imgs[0], v.x, v.y, el);
+    else if (el.name === 'month_name') put(m.imgs[11], v.x, v.y, el);
+    else if (el.name === 'weather') put(m.imgs[0], v.x, v.y, el);
+    else if (el.name === 'animation' && m.frames.length) put(m.frames[tick % m.frames.length], v.x, v.y, el);
   }
   return c;
 }
@@ -265,33 +305,74 @@ function refresh() {
     c.clearRect(0, 0, 240, 283); c.drawImage(compose(), 0, 0);
   });
 }
-// Resize a picked picture to w x h: 'cover' crops to fill, otherwise it fits inside with clear edges.
-async function load(file, w, h, cover) {
-  const bm = await createImageBitmap(file);
+let speed = 100, lastTick = 0;
+setInterval(() => { if (face && Date.now() - lastTick >= speed && face.els.some(e => e.name === 'animation')) { lastTick = Date.now(); tick++; refresh(); } }, 20);
+// ---- dragging on the preview
+(function () {
+  const cv = $('live').querySelector('canvas'); let drag = null;
+  const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * 240 / r.width, (e.clientY - r.top) * 283 / r.height]; };
+  cv.onpointerdown = e => {
+    if (!face) return; const [x, y] = pt(e);
+    for (let i = hits.length - 1; i >= 0; i--) { const h = hits[i];
+      if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
+        drag = { el: h.el, x, y, start: JSON.stringify(h.el.v) }; cv.setPointerCapture(e.pointerId);
+        log('Moving ' + (NAMES[h.el.name] || h.el.name) + '. Drag, then let go.'); return; } }
+  };
+  cv.onpointermove = e => {
+    if (!drag) return; const [x, y] = pt(e), dx = Math.round(x - drag.x), dy = Math.round(y - drag.y);
+    if (!dx && !dy) return; const v = drag.el.v, s = JSON.parse(drag.start), cl = n => Math.max(0, Math.min(400, n));
+    for (const k in v) {
+      if (k === 'x') v.x = cl(s.x + dx); else if (k === 'y') v.y = cl(s.y + dy);
+      else if (k === 'xys') v.xys = s.xys.map((n, i) => cl(n + (i % 2 ? dy : dx)));
+    }
+    syncFields(); refresh();
+  };
+  cv.onpointerup = cv.onpointercancel = () => { drag = null; };
+})();
+function syncFields() { for (const f of fields) f.input.value = f.isArr ? f.obj[f.key].join(',') : f.obj[f.key]; }
+
+// ---- picture helpers
+async function bitmaps(files, max) {
+  let list = [];
+  if (files.length === 1 && typeof ImageDecoder !== 'undefined' && /gif|webp|png/.test(files[0].type)) {
+    try {
+      const dec = new ImageDecoder({ data: files[0].stream(), type: files[0].type }); await dec.tracks.ready;
+      const n = dec.tracks.selectedTrack.frameCount;
+      for (let i = 0; i < n; i++) { const fr = (await dec.decode({ frameIndex: i })).image; list.push(await createImageBitmap(fr)); fr.close(); }
+    } catch (e) { list = []; }
+  }
+  if (!list.length) for (const f of files) list.push(await createImageBitmap(f));
+  if (list.length > max) list = Array.from({ length: max }, (_, i) => list[Math.floor(i * list.length / max)]);
+  return list;
+}
+function fitTo(bm, w, h, cover) {
   const k = (cover ? Math.max : Math.min)(w / bm.width, h / bm.height);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
   g.drawImage(bm, (w - bm.width*k) / 2, (h - bm.height*k) / 2, bm.width*k, bm.height*k);
   return rgbaTo8565(g.getImageData(0, 0, w, h).data, w*h);
 }
+const load = async (file, w, h, cover) => fitTo(await createImageBitmap(file), w, h, cover);
+const budget = img => $('keep').checked ? img.orig.length : 0;
+const done = () => { shows.forEach(f => f()); refresh(); updateInfo(); };
+
 function thumb(img, label) {
   const d = document.createElement('div'); d.className = 't';
   const c = document.createElement('canvas'), cap = document.createElement('div');
   const undo = document.createElement('button'), save = document.createElement('button');
   const show = () => { draw(c, img); cap.textContent = label + ' ' + img.w + 'x' + img.h; undo.hidden = img.raw === img.orig; };
   undo.textContent = 'undo'; save.textContent = 'save png';
-  undo.onclick = e => { e.stopPropagation(); img.raw = img.orig; show(); refresh(); log('Restored ' + label + '.'); };
+  undo.onclick = e => { e.stopPropagation(); img.raw = img.orig; done(); log('Restored ' + label + '.'); };
   save.onclick = e => { e.stopPropagation(); c.toBlob(b => download(b, label.replace(/ /g, '_') + '.png')); };
-  d.append(c, cap, undo, save); show();
+  d.append(c, cap, undo, save); show(); shows.push(show);
   d.onclick = () => {
     const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*';
     fi.onchange = async () => {
       try {
         if (!fi.files[0]) return;
         const big = img.w >= 200 && img.h >= 200;
-        const px = await load(fi.files[0], img.w, img.h, big);
-        const r = fitRle(px, img.w, img.h, $('keep').checked ? img.orig.length : 0);
-        img.raw = r.raw; show(); refresh();
+        const r = fitRle(await load(fi.files[0], img.w, img.h, big), img.w, img.h, budget(img));
+        img.raw = r.raw; done();
         let msg = 'Replaced ' + label + ' (resized to ' + img.w + 'x' + img.h + ').';
         if (r.tol) msg += ' Detail lowered (level ' + r.tol + ') to save space.';
         if ($('keep').checked && r.raw.length > img.orig.length) msg += ' Still bigger than the original, so the file will grow. A simpler picture avoids that.';
@@ -307,51 +388,157 @@ function field(obj, key, isArr) {
   l.textContent = key + ' '; i.value = isArr ? obj[key].join(',') : obj[key];
   if (isArr) i.style.width = '170px'; else i.type = 'number';
   i.oninput = () => { obj[key] = isArr ? i.value.split(',').map(s => Number(s) || 0) : Number(i.value) || 0; refresh(); };
+  fields.push({ obj, key, isArr, input: i });
   l.append(i); return l;
 }
-function section(title, open) {
+// Colour tweaks on a group of pictures (hue / brightness / saturation / contrast).
+function adjustPanel(getImgs) {
+  const p = document.createElement('div'); p.className = 'panel bar'; p.style.display = 'flex';
+  const sl = (txt, min, max, val) => { const l = document.createElement('label'), i = document.createElement('input');
+    i.type = 'range'; i.min = min; i.max = max; i.value = val; l.append(txt + ' ', i); p.append(l); return i; };
+  const hue = sl('hue', 0, 360, 0), bri = sl('bright', 30, 200, 100), sat = sl('color', 0, 250, 100), con = sl('contrast', 50, 200, 100);
+  const b = document.createElement('button'); b.textContent = 'Apply colour change';
+  b.onclick = () => {
+    try {
+      const f = `hue-rotate(${hue.value}deg) brightness(${bri.value}%) saturate(${sat.value}%) contrast(${con.value}%)`;
+      for (const im of getImgs()) {
+        if (!ready(im)) continue;
+        const c = document.createElement('canvas'); c.width = im.w; c.height = im.h; const g = c.getContext('2d');
+        g.filter = f; g.drawImage(pixels(im), 0, 0);
+        im.raw = fitRle(rgbaTo8565(g.getImageData(0, 0, im.w, im.h).data, im.w*im.h), im.w, im.h, budget(im)).raw;
+      }
+      hue.value = 0; bri.value = 100; sat.value = 100; con.value = 100; done(); log('Colours changed. "undo" under a picture restores it.');
+    } catch (e) { log('Colour change failed: ' + e.message); }
+  };
+  p.append(b); return p;
+}
+// Draw the ten digits from a font.
+const FONTS = ['sans-serif', 'serif', 'monospace', 'Arial Black', 'Impact', 'Georgia', 'Courier New', 'Trebuchet MS', 'Verdana', 'cursive'];
+function fontPanel(d) {
+  const p = document.createElement('div'); p.className = 'panel bar';
+  const sel = document.createElement('select'); FONTS.forEach(n => sel.add(new Option(n, n)));
+  const ff = document.createElement('input'); ff.type = 'file'; ff.accept = '.ttf,.otf,.woff,.woff2'; ff.style.width = '150px';
+  const col = document.createElement('input'); col.type = 'color'; col.value = '#ffffff'; col.style.width = '44px';
+  const oc = document.createElement('input'); oc.type = 'color'; oc.value = '#000000'; oc.style.width = '44px';
+  const ow = document.createElement('input'); ow.type = 'number'; ow.min = 0; ow.max = 8; ow.value = 0; ow.style.width = '50px';
+  const bold = document.createElement('input'); bold.type = 'checkbox'; bold.checked = true;
+  const b = document.createElement('button'); b.textContent = 'Make digits from font';
+  p.append('Font ', sel, ' or file ', ff, ' colour ', col, ' outline ', oc, ow, ' bold ', bold, b);
+  let fam = null;
+  ff.onchange = async () => { try { const f = ff.files[0]; fam = new FontFace('userfont' + Date.now(), await f.arrayBuffer());
+    await fam.load(); document.fonts.add(fam); log('Font loaded.'); } catch (e) { fam = null; log('Cannot use that font: ' + e.message); } };
+  b.onclick = () => {
+    try {
+      const family = fam ? fam.family : sel.value, W = Math.max(...d.imgs.map(i => i.w)), H = Math.max(...d.imgs.map(i => i.h));
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      const font = s => (bold.checked ? 'bold ' : '') + s + 'px "' + family + '", ' + sel.value;
+      g.font = font(100); let asc = 0, desc = 0, wid = 0;
+      for (let n = 0; n < 10; n++) { const m = g.measureText(String(n)); asc = Math.max(asc, m.actualBoundingBoxAscent);
+        desc = Math.max(desc, m.actualBoundingBoxDescent); wid = Math.max(wid, m.width); }
+      const lw = Number(ow.value) || 0, k = Math.min((H - 2*lw - 2) / (asc + desc), (W - 2*lw - 2) / wid) * 100;
+      d.imgs.forEach((im, n) => {
+        c.width = im.w; c.height = im.h; g.clearRect(0, 0, im.w, im.h);
+        const sc = k / 100; g.font = font(100 * sc); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+        const y = (im.h - (asc + desc) * sc) / 2 + asc * sc;
+        if (lw) { g.lineJoin = 'round'; g.lineWidth = lw * 2; g.strokeStyle = oc.value; g.strokeText(String(n), im.w / 2, y); }
+        g.fillStyle = col.value; g.fillText(String(n), im.w / 2, y);
+        im.raw = fitRle(rgbaTo8565(g.getImageData(0, 0, im.w, im.h).data, im.w*im.h), im.w, im.h, budget(im)).raw;
+      });
+      done(); log('Digits redrawn from the font.');
+    } catch (e) { log('Font failed: ' + e.message); }
+  };
+  return p;
+}
+function animPanel(el) {
+  const p = document.createElement('div'); p.className = 'panel bar';
+  const fr = el.im.frames, mk = (v, min, max) => { const i = document.createElement('input'); i.type = 'number'; i.value = v; i.min = min; i.max = max; i.style.width = '64px'; return i; };
+  const w = mk(el.v.w, 8, 240), h = mk(el.v.h, 8, 283), n = mk(fr.length, 1, 60);
+  const sp = document.createElement('input'); sp.type = 'range'; sp.min = 30; sp.max = 500; sp.value = speed; sp.oninput = () => { speed = +sp.value; };
+  const b = document.createElement('button'); b.textContent = 'Replace with GIF or pictures';
+  p.append('Width ', w, ' Height ', h, ' Frames ', n, b, document.createElement('br'), 'Preview speed (editor only) ', sp);
+  b.onclick = () => {
+    const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.multiple = true;
+    fi.onchange = async () => {
+      try {
+        if (!fi.files.length) return;
+        const W = Math.max(8, Math.min(240, +w.value || 8)), H = Math.max(8, Math.min(283, +h.value || 8)), N = Math.max(1, Math.min(60, +n.value || 1));
+        log('Reading pictures...');
+        const bms = await bitmaps([...fi.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), N);
+        const avg = fr.length ? fr.reduce((s, f) => s + f.orig.length, 0) / fr.length : 0;
+        const olds = fr.map(f => f.orig);
+        el.v.w = W; el.v.h = H; setFrames(face, el, bms.length);
+        let lowered = 0, bytes = 0;
+        el.im.frames.forEach((im, i) => {
+          im.w = W; im.h = H;
+          const r = fitRle(fitTo(bms[i], W, H, false), W, H, $('keep').checked && avg ? Math.round(avg) : 0);
+          im.raw = r.raw; if (r.tol) lowered++; bytes += r.raw.length;
+          if (i >= olds.length || im.orig.length === 0) im.orig = new Uint8Array(0);
+        });
+        tick = 0; build(); done();
+        log('Animation replaced: ' + bms.length + ' frames of ' + W + 'x' + H + ', about ' + Math.round(bytes / 1024) + ' KB' +
+          (lowered ? ' (detail lowered in ' + lowered + ' frames)' : '') + '. The watch may have a size limit I do not know.');
+      } catch (e) { log('Animation failed: ' + e.message); }
+    };
+    fi.click();
+  };
+  return p;
+}
+function section(title, open, extra) {
   const box = document.createElement('details'), h = document.createElement('summary'), r = document.createElement('div');
   h.textContent = title; r.className = 'row'; box.append(h, r); $('ui').append(box);
-  const fill = [];
-  const run = () => { fill.splice(0).forEach(f => r.append(f())); };
+  const fill = []; let first = true;
+  const run = () => { if (first && extra) { r.append(extra()); first = false; } fill.splice(0).forEach(f => r.append(f())); };
   box.ontoggle = () => { if (box.open) run(); };
   box.open = !!open;
-  return { add: f => { fill.push(f); if (box.open) run(); } };
+  return { add: f => { fill.push(f); if (box.open) run(); }, init: () => { if (box.open) run(); } };
 }
-const isBg = el => el.name === 'image' && el.im.img.w >= 200 && el.im.img.h >= 200;
+function isBg(el) { return el.name === 'image' && el.im.img.w >= 200 && el.im.img.h >= 200; }
 const NAMES = { image:'Picture', time_num:'Time', day_name:'Day name', month_name:'Month name', day_num:'Date',
-  month_num:'Month number', heart_rate_num:'Heart rate', steps_num:'Steps', kcal_num:'Calories', weather:'Weather' };
+  month_num:'Month number', heart_rate_num:'Heart rate', steps_num:'Steps', kcal_num:'Calories', weather:'Weather', animation:'Animation' };
 function build() {
-  $('ui').textContent = '';
+  $('ui').textContent = ''; shows = []; fields = [];
   const bg = face.els.find(isBg);
-  if (bg) section('Background (tap to change)', true).add(() => thumb(bg.im.img, 'background'));
+  if (bg) { const s = section('Background (tap to change)', true, () => adjustPanel(() => [bg.im.img])); s.add(() => thumb(bg.im.img, 'background')); s.init(); }
   face.els.forEach(el => {
-    if (el.name === 'dash') return;
-    const imgs = Object.entries(el.im), keys = Object.keys(el.v).filter(n => n !== 'count' && !n.startsWith('unknown') && n !== 'digit_sets');
+    if (el.name === 'dash' || el.name === 'anim_info') return;
+    const imgs = Object.entries(el.im), keys = Object.keys(el.v).filter(n => n !== 'count' && !n.startsWith('unknown') && n !== 'digit_sets' && !(el.name === 'animation' && (n === 'w' || n === 'h')));
     if (!keys.length && (el === bg || !imgs.length)) return;
-    const s = section(isBg(el) ? 'Background position' : NAMES[el.name] || el.name);
+    const all = () => imgs.flatMap(([, v]) => Array.isArray(v) ? v : [v]);
+    const s = section(isBg(el) ? 'Background position' : NAMES[el.name] || el.name, el.name === 'animation',
+      el.name === 'animation' ? () => animPanel(el) : (el !== bg && imgs.length ? () => adjustPanel(all) : null));
     for (const nm of keys) s.add(() => field(el.v, nm, Array.isArray(el.v[nm])));
-    if (el !== bg) for (const [nm, v] of imgs) (Array.isArray(v) ? v : [v]).forEach((im, i) => s.add(() => thumb(im, nm + (Array.isArray(v) ? i : ''))));
+    if (el !== bg) for (const [nm, v] of imgs) (Array.isArray(v) ? v : [v]).forEach((im, i) => s.add(() => thumb(im, (el.name === 'animation' ? 'frame ' : nm) + (Array.isArray(v) ? i : ''))));
+    s.init();
   });
-  face.digits.forEach((d, n) => { const s = section('Number style ' + n); d.imgs.forEach((im, i) => s.add(() => thumb(im, String(i)))); });
+  face.digits.forEach((d, n) => { const s = section('Number style ' + n, false, () => { const w = document.createElement('div'); w.style.width = '100%';
+    w.append(fontPanel(d), adjustPanel(() => d.imgs)); return w; }); d.imgs.forEach((im, i) => s.add(() => thumb(im, String(i)))); });
   section('Small preview picture').add(() => thumb(face.preview, 'preview'));
-  $('live').style.display = 'block'; refresh();
+  $('live').style.display = 'block'; updateInfo(); refresh();
+}
+function updateInfo() {
+  if (!face) return; let n = 0, maxEnd = face.src.length;
+  const out = (() => { try { return pack(face).length; } catch (e) { return 0; } })();
+  $('info').textContent = 'File now: ' + Math.round(out / 1024) + ' KB (was ' + Math.round(face.srcOrig / 1024) + ' KB)';
 }
 const changed = () => allImgs(face).some(i => i !== face.preview && i.raw !== i.orig) ||
   face.els.some((el, k) => JSON.stringify(el.v) !== face.start[k]);
 function download(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
 }
+let origBuf = null;
+function open_(buf, name) {
+  face = parse(buf.slice(0)); face.srcOrig = buf.byteLength; tick = 0;
+  const id = (name.match(/\d{4,6}/g) || []).pop();
+  face.start = face.els.map(el => JSON.stringify(el.v));
+  fname = name.replace(/\.bin$/i, '') + ' edited' + (id ? ' ' + id : '') + '.bin';
+  build(); $('dl').disabled = false; $('reset').disabled = false;
+}
 $('file').onchange = async () => {
   const f = $('file').files[0]; if (!f) return;
-  try {
-    face = parse(await f.arrayBuffer()); const id = (f.name.match(/\d{4,6}/g) || []).pop();
-    face.start = face.els.map(el => JSON.stringify(el.v));
-    fname = f.name.replace(/\.bin$/i, '') + ' edited' + (id ? ' ' + id : '') + '.bin';
-    build(); $('dl').disabled = false;
-    log('Loaded ' + f.name + '.');
-  } catch (e) { face = null; $('dl').disabled = true; $('ui').textContent = ''; $('live').style.display = 'none'; log('Cannot read this face: ' + e.message); }
+  try { origBuf = await f.arrayBuffer(); open_(origBuf, f.name); log('Loaded ' + f.name + '.'); }
+  catch (e) { face = null; $('dl').disabled = true; $('ui').textContent = ''; $('live').style.display = 'none'; log('Cannot read this face: ' + e.message); }
 };
+$('reset').onclick = () => { if (origBuf && confirm('Throw away all changes?')) { open_(origBuf, fname.replace(/ edited.*$/, '') + '.bin'); log('Back to the original.'); } };
 $('dl').onclick = () => {
   try {
     const p = face.preview;
@@ -364,7 +551,7 @@ $('dl').onclick = () => {
     if (chk.els.length !== face.els.length) throw new Error('self-check failed');
     allImgs(chk).filter(i => !i.plain).forEach(i => decodeRle(i.raw, i.w, i.h));
     download(new Blob([out], { type: 'application/octet-stream' }), fname);
-    const grew = out.length - face.src.length;
+    const grew = out.length - face.srcOrig;
     log('Saved ' + fname + ' (' + out.length + ' bytes' + (grew > 0 ? ', ' + grew + ' bigger than the original' : '') + '). Upload it with the uploader.');
   } catch (e) { log('Save failed: ' + e.message); }
 };

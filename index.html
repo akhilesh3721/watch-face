@@ -48,7 +48,7 @@ async function upload() {
   if (!navigator.bluetooth) return log('Web Bluetooth unavailable. Use Chrome on Android over HTTPS.');
   const data = new Uint8Array(await f.arrayBuffer());
   if (!data.length) return log('File is empty.');
-  if (data[0] !== 0x23 || data[1] !== 0x00) return log('Not the face format this watch uses (must start 23 00). Not uploading.');
+  if ((data[0] !== 0x23 && data[0] !== 0x2e) || data[1] !== 0x00) return log('Not the face format this watch uses (must start 23 00 or 2e 00). Not uploading.');
   if (!(Number($('faceid').value) > 0)) return log('Enter the Face ID first.');
   $('go').disabled = true;
   let device, keep = false;
