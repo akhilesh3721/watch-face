@@ -429,25 +429,32 @@ function fontPanel(d) {
     await fam.load(); document.fonts.add(fam); log('Font loaded.'); } catch (e) { fam = null; log('Cannot use that font: ' + e.message); } };
   b.onclick = () => {
     try {
-      const family = fam ? fam.family : sel.value, W = Math.max(...d.imgs.map(i => i.w)), H = Math.max(...d.imgs.map(i => i.h));
-      const c = document.createElement('canvas'), g = c.getContext('2d');
-      const font = s => (bold.checked ? 'bold ' : '') + s + 'px "' + family + '", ' + sel.value;
-      g.font = font(100); let asc = 0, desc = 0, wid = 0;
-      for (let n = 0; n < 10; n++) { const m = g.measureText(String(n)); asc = Math.max(asc, m.actualBoundingBoxAscent);
-        desc = Math.max(desc, m.actualBoundingBoxDescent); wid = Math.max(wid, m.width); }
-      const lw = Number(ow.value) || 0, k = Math.min((H - 2*lw - 2) / (asc + desc), (W - 2*lw - 2) / wid) * 100;
-      d.imgs.forEach((im, n) => {
-        c.width = im.w; c.height = im.h; g.clearRect(0, 0, im.w, im.h);
-        const sc = k / 100; g.font = font(100 * sc); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
-        const y = (im.h - (asc + desc) * sc) / 2 + asc * sc;
-        if (lw) { g.lineJoin = 'round'; g.lineWidth = lw * 2; g.strokeStyle = oc.value; g.strokeText(String(n), im.w / 2, y); }
-        g.fillStyle = col.value; g.fillText(String(n), im.w / 2, y);
-        im.raw = fitRle(rgbaTo8565(g.getImageData(0, 0, im.w, im.h).data, im.w*im.h), im.w, im.h, budget(im)).raw;
-      });
+      renderDigits(d, { family: fam ? fam.family : sel.value, generic: sel.value, color: col.value, outline: oc.value, ow: Number(ow.value) || 0, bold: bold.checked });
       done(); log('Digits redrawn from the font.');
     } catch (e) { log('Font failed: ' + e.message); }
   };
   return p;
+}
+function renderDigits(d, o) {
+  {
+    {
+      const family = o.family, W = Math.max(...d.imgs.map(i => i.w)), H = Math.max(...d.imgs.map(i => i.h));
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      const font = s => (o.bold ? 'bold ' : '') + s + 'px "' + family + '", ' + o.generic;
+      g.font = font(100); let asc = 0, desc = 0, wid = 0;
+      for (let n = 0; n < 10; n++) { const m = g.measureText(String(n)); asc = Math.max(asc, m.actualBoundingBoxAscent);
+        desc = Math.max(desc, m.actualBoundingBoxDescent); wid = Math.max(wid, m.width); }
+      const lw = o.ow, k = Math.min((H - 2*lw - 2) / (asc + desc), (W - 2*lw - 2) / wid) * 100;
+      d.imgs.forEach((im, n) => {
+        c.width = im.w; c.height = im.h; g.clearRect(0, 0, im.w, im.h);
+        const sc = k / 100; g.font = font(100 * sc); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+        const y = (im.h - (asc + desc) * sc) / 2 + asc * sc;
+        if (lw) { g.lineJoin = 'round'; g.lineWidth = lw * 2; g.strokeStyle = o.outline; g.strokeText(String(n), im.w / 2, y); }
+        g.fillStyle = o.color; if (o.shadow) { g.shadowColor = o.shadow; g.shadowBlur = 6; } g.fillText(String(n), im.w / 2, y);
+        im.raw = fitRle(rgbaTo8565(g.getImageData(0, 0, im.w, im.h).data, im.w*im.h), im.w, im.h, budget(im)).raw;
+      });
+    }
+  }
 }
 function animPanel(el) {
   const p = document.createElement('div'); p.className = 'panel bar';
@@ -483,6 +490,98 @@ function animPanel(el) {
   };
   return p;
 }
+// ---------- built-in library (all drawn here, nothing copied from anywhere)
+const rnd = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const lg = (g, x0, y0, x1, y1, stops) => { const q = g.createLinearGradient(x0, y0, x1, y1); stops.forEach((c, i) => q.addColorStop(i / (stops.length - 1), c)); return q; };
+const BGS = {
+  'Sunset': (g, w, h) => { g.fillStyle = lg(g, 0, 0, 0, h, ['#1b1040', '#7a2a6e', '#ff6a3d', '#ffc15e']); g.fillRect(0, 0, w, h);
+    g.fillStyle = '#ffe9a8'; g.beginPath(); g.arc(w/2, h*0.68, w*0.18, 0, 7); g.fill();
+    g.fillStyle = '#1a0f2a'; g.beginPath(); g.moveTo(0, h); g.lineTo(0, h*0.8); for (let x = 0; x <= w; x += 20) g.lineTo(x, h*0.78 - Math.abs(Math.sin(x*0.05))*h*0.08); g.lineTo(w, h); g.fill(); },
+  'Aurora': (g, w, h) => { g.fillStyle = '#050b1f'; g.fillRect(0, 0, w, h); const r = rnd(3);
+    for (let i = 0; i < 60; i++) { g.fillStyle = 'rgba(255,255,255,' + r() + ')'; g.fillRect(r()*w, r()*h*0.7, 1.5, 1.5); }
+    for (let k = 0; k < 4; k++) { const q = lg(g, 0, 0, 0, h*0.7, ['rgba(0,255,150,0)', 'rgba(60,255,170,.55)', 'rgba(120,80,255,0)']); g.fillStyle = q;
+      g.beginPath(); g.moveTo(0, h*0.7); for (let x = 0; x <= w; x += 8) g.lineTo(x, h*(0.25 + k*0.08) + Math.sin(x*0.03 + k)*h*0.06); g.lineTo(w, h*0.7); g.fill(); } },
+  'Ocean': (g, w, h) => { g.fillStyle = lg(g, 0, 0, 0, h, ['#04223f', '#0a5c8f', '#37c2d8']); g.fillRect(0, 0, w, h);
+    g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2; for (let y = h*0.2; y < h; y += 26) { g.beginPath(); for (let x = 0; x <= w; x += 6) g.lineTo(x, y + Math.sin(x*0.06 + y)*5); g.stroke(); } },
+  'Neon grid': (g, w, h) => { g.fillStyle = lg(g, 0, 0, 0, h, ['#12002b', '#3a0a6b', '#ff2e97']); g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#25f4ff'; g.lineWidth = 1.5; const hz = h*0.55; for (let i = -10; i <= 10; i++) { g.beginPath(); g.moveTo(w/2 + i*8, hz); g.lineTo(w/2 + i*40, h); g.stroke(); }
+    for (let k = 1; k < 9; k++) { const y = hz + (h - hz)*Math.pow(k/8, 2); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); } },
+  'Bamboo forest': (g, w, h) => { g.fillStyle = lg(g, 0, 0, 0, h, ['#0b3b2e', '#1f7a4f', '#0b3b2e']); g.fillRect(0, 0, w, h); const r = rnd(11);
+    for (let i = 0; i < 9; i++) { const x = r()*w, wd = 10 + r()*16; g.fillStyle = 'rgba(' + (30 + r()*40|0) + ',' + (120 + r()*70|0) + ',90,' + (0.35 + r()*0.5) + ')'; g.fillRect(x, 0, wd, h);
+      g.fillStyle = 'rgba(0,40,25,.45)'; for (let y = r()*40; y < h; y += 45 + r()*30) g.fillRect(x, y, wd, 3); }
+    g.fillStyle = lg(g, 0, 0, w, h, ['rgba(255,255,200,.0)', 'rgba(255,255,200,.18)', 'rgba(255,255,200,0)']); g.fillRect(0, 0, w, h); },
+  'Carbon': (g, w, h) => { g.fillStyle = '#101214'; g.fillRect(0, 0, w, h); for (let y = 0; y < h; y += 8) for (let x = 0; x < w; x += 8) { g.fillStyle = ((x + y) / 8) % 2 ? '#1a1d20' : '#0b0c0e'; g.fillRect(x, y, 8, 8); }
+    g.fillStyle = lg(g, 0, 0, w, h, ['rgba(255,255,255,.12)', 'rgba(255,255,255,0)']); g.fillRect(0, 0, w, h); },
+  'Starfield': (g, w, h) => { g.fillStyle = lg(g, 0, 0, w, h, ['#000', '#0c1030', '#000']); g.fillRect(0, 0, w, h); const r = rnd(5);
+    for (let i = 0; i < 140; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.3 + r()*0.7) + ')'; const z = r() < 0.1 ? 3 : 1.5; g.fillRect(r()*w, r()*h, z, z); } },
+  'Fire': (g, w, h) => { g.fillStyle = lg(g, 0, h, 0, 0, ['#ffd23d', '#ff6a00', '#a10c0c', '#1a0505']); g.fillRect(0, 0, w, h); },
+  'Mono black': (g, w, h) => { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); },
+};
+const ANIMS = {  // (g, w, h, i, n): draw frame i of n, clear background
+  'Spinning ring': (g, w, h, i, n) => { const a = i / n * Math.PI * 2; g.lineWidth = w*0.07; g.lineCap = 'round';
+    for (let k = 0; k < 3; k++) { g.strokeStyle = ['#25f4ff', '#ff2e97', '#ffe14d'][k]; g.beginPath(); g.arc(w/2, h/2, w*(0.42 - k*0.1), a*(k % 2 ? -1 : 1) + k, a*(k % 2 ? -1 : 1) + k + 4); g.stroke(); } },
+  'Pulse orb': (g, w, h, i, n) => { const t = Math.sin(i / n * Math.PI * 2)*0.5 + 0.5, r = w*(0.22 + t*0.18);
+    const q = g.createRadialGradient(w/2, h/2, 0, w/2, h/2, r*1.6); q.addColorStop(0, '#fff'); q.addColorStop(0.35, '#4df0ff'); q.addColorStop(1, 'rgba(77,240,255,0)'); g.fillStyle = q; g.fillRect(0, 0, w, h); },
+  'Bouncing ball': (g, w, h, i, n) => { const t = Math.abs(Math.sin(i / n * Math.PI)), y = h*0.82 - t*h*0.62, sq = 1 - t*0.0 + (1 - t)*0.25;
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.ellipse(w/2, h*0.9, w*0.2*(1 - t*0.5), h*0.04, 0, 0, 7); g.fill();
+    g.fillStyle = '#ff5a36'; g.beginPath(); g.ellipse(w/2, y, w*0.16*sq, h*0.16/sq, 0, 0, 7); g.fill(); g.fillStyle = 'rgba(255,255,255,.5)'; g.beginPath(); g.arc(w/2 - 8, y - 10, 6, 0, 7); g.fill(); },
+  'Rain': (g, w, h, i, n) => { const r = rnd(9); g.strokeStyle = 'rgba(140,200,255,.8)'; g.lineWidth = 2;
+    for (let k = 0; k < 18; k++) { const x = r()*w, y0 = r()*h, y = (y0 + i / n * h) % h; g.beginPath(); g.moveTo(x, y); g.lineTo(x - 3, y + 14); g.stroke(); } },
+  'Equalizer': (g, w, h, i, n) => { const b = 9; for (let k = 0; k < b; k++) { const v = 0.25 + 0.7*Math.abs(Math.sin(i / n * Math.PI*2*(1 + k % 3) + k)), bw = w / b * 0.7;
+      g.fillStyle = lg(g, 0, h, 0, 0, ['#25f4ff', '#a855ff', '#ff2e97']); g.fillRect(k*w/b + (w/b - bw)/2, h*(1 - v), bw, h*v); } },
+  'Radar sweep': (g, w, h, i, n) => { const a = i / n * Math.PI*2; g.strokeStyle = 'rgba(80,255,140,.5)'; g.lineWidth = 2;
+    for (let k = 1; k <= 3; k++) { g.beginPath(); g.arc(w/2, h/2, w*0.14*k, 0, 7); g.stroke(); }
+    for (let k = 0; k < 24; k++) { g.fillStyle = 'rgba(80,255,140,' + (0.5 - k*0.02) + ')'; g.beginPath(); g.moveTo(w/2, h/2); g.arc(w/2, h/2, w*0.42, a - k*0.04 - 0.04, a - k*0.04); g.fill(); } },
+  'Heartbeat': (g, w, h, i, n) => { const s = 1 + 0.25*Math.pow(Math.max(0, Math.sin(i / n * Math.PI*4)), 3); g.save(); g.translate(w/2, h*0.55); g.scale(s*w/110, s*w/110);
+    g.fillStyle = '#ff2b4d'; g.beginPath(); g.moveTo(0, 30); g.bezierCurveTo(-60, -10, -30, -50, 0, -20); g.bezierCurveTo(30, -50, 60, -10, 0, 30); g.fill(); g.restore(); },
+  'Flying stars': (g, w, h, i, n) => { const r = rnd(21); for (let k = 0; k < 30; k++) { const a = r()*Math.PI*2, ph = (r() + i / n) % 1, d = ph*w*0.7, z = 1 + ph*3;
+      g.fillStyle = 'rgba(255,255,255,' + Math.min(1, ph*1.5) + ')'; g.fillRect(w/2 + Math.cos(a)*d, h/2 + Math.sin(a)*d, z, z); } },
+};
+const NUMS = {
+  'Neon cyan': { family: 'Arial Black', generic: 'sans-serif', color: '#baf9ff', outline: '#00d5ff', ow: 3, bold: true, shadow: '#00d5ff' },
+  'Gold': { family: 'Georgia', generic: 'serif', color: '#ffd84d', outline: '#6b4a00', ow: 2, bold: true },
+  'Clean white': { family: 'sans-serif', generic: 'sans-serif', color: '#ffffff', outline: '#000000', ow: 0, bold: true },
+  'Hot pink': { family: 'Impact', generic: 'sans-serif', color: '#ff4fa3', outline: '#3a0030', ow: 2, bold: false },
+  'Terminal': { family: 'Courier New', generic: 'monospace', color: '#4dff7a', outline: '#000000', ow: 0, bold: true },
+  'Ice': { family: 'Trebuchet MS', generic: 'sans-serif', color: '#e6f6ff', outline: '#4aa3d9', ow: 2, bold: true },
+  'Fire': { family: 'Impact', generic: 'sans-serif', color: '#ff9a1f', outline: '#7a0a00', ow: 2, bold: false },
+  'Dark': { family: 'Verdana', generic: 'sans-serif', color: '#1c1c1c', outline: '#ffffff', ow: 1, bold: true },
+};
+function libThumb(label, w, h, paint, onTap) {
+  const d = document.createElement('div'); d.className = 't'; const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.style.background = '#000'; try { paint(c.getContext('2d'), w, h); } catch (e) {}
+  const cap = document.createElement('div'); cap.textContent = label; d.append(c, cap); d.onclick = () => { try { onTap(); } catch (e) { log('Failed: ' + e.message); } }; return d;
+}
+const canvasPx = c => rgbaTo8565(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width*c.height);
+function libraryPanel() {
+  const wrap = document.createElement('div'); wrap.style.width = '100%';
+  const sec = t => { const h = document.createElement('div'); h.textContent = t; h.style.cssText = 'margin:10px 0 4px;font-weight:bold'; wrap.append(h); const r = document.createElement('div'); r.className = 'row'; wrap.append(r); return r; };
+  const bg = face.els.find(isBg);
+  const r1 = sec('Backgrounds (tap to use)');
+  for (const [name, fn] of Object.entries(BGS)) r1.append(libThumb(name, 60, 71, (g, w, h) => { g.scale(w/240, h/283); fn(g, 240, 283); }, () => {
+    if (!bg) return log('This face has no full-screen background picture.');
+    const im = bg.im.img, c = document.createElement('canvas'); c.width = im.w; c.height = im.h; fn(c.getContext('2d'), im.w, im.h);
+    const r = fitRle(canvasPx(c), im.w, im.h, budget(im)); im.raw = r.raw; done(); log('Background: ' + name + (r.tol ? ' (detail lowered to fit)' : '') + '. Undo is under the background picture.');
+  }));
+  const an = face.els.find(e => e.name === 'animation');
+  const r2 = sec('Animations (tap to use)' + (an ? '' : ' - this face has no animation slot, open the dino face for that'));
+  for (const [name, fn] of Object.entries(ANIMS)) r2.append(libThumb(name, 70, 70, (g, w, h) => fn(g, w, h, 2, 12), () => {
+    if (!an) return log('This face has no animation slot. Open the dino face (23 00 / 2e 00 type) to use animations.');
+    const W = an.v.w, H = an.v.h, N = Math.max(8, Math.min(24, an.im.frames.length));
+    const avg = an.im.frames.length ? an.im.frames.reduce((s, f) => s + f.orig.length, 0) / an.im.frames.length : 0;
+    setFrames(face, an, N); let bytes = 0;
+    an.im.frames.forEach((im, i) => { const c = document.createElement('canvas'); c.width = W; c.height = H; fn(c.getContext('2d'), W, H, i, N);
+      im.w = W; im.h = H; const r = fitRle(canvasPx(c), W, H, $('keep').checked && avg ? Math.round(avg) : 0); im.raw = r.raw; bytes += r.raw.length; if (im.off < 0) im.orig = new Uint8Array(0); });
+    tick = 0; build(); done(); log('Animation: ' + name + ', ' + N + ' frames of ' + W + 'x' + H + ', about ' + Math.round(bytes/1024) + ' KB.');
+  }));
+  const r3 = sec('Number styles (tap to use)'); const pick = document.createElement('select');
+  face.digits.forEach((_, n) => pick.add(new Option('apply to number style ' + n, n))); if (face.digits.length) wrap.insertBefore(pick, r3);
+  for (const [name, o] of Object.entries(NUMS)) r3.append(libThumb(name, 60, 40, (g, w, h) => { g.font = (o.bold ? 'bold ' : '') + '30px "' + o.family + '", ' + o.generic; g.textAlign = 'center';
+      if (o.ow) { g.lineWidth = o.ow*2; g.strokeStyle = o.outline; g.strokeText('10', w/2, 30); } g.fillStyle = o.color; g.fillText('10', w/2, 30); }, () => {
+    const d = face.digits[+pick.value]; if (!d) return log('This face has no number styles.');
+    renderDigits(d, o); done(); log('Numbers: ' + name + ' applied to style ' + pick.value + '.'); }));
+  return wrap;
+}
 function section(title, open, extra) {
   const box = document.createElement('details'), h = document.createElement('summary'), r = document.createElement('div');
   h.textContent = title; r.className = 'row'; box.append(h, r); $('ui').append(box);
@@ -497,6 +596,8 @@ const NAMES = { image:'Picture', time_num:'Time', day_name:'Day name', month_nam
   month_num:'Month number', heart_rate_num:'Heart rate', steps_num:'Steps', kcal_num:'Calories', weather:'Weather', animation:'Animation' };
 function build() {
   $('ui').textContent = ''; shows = []; fields = [];
+  section('Library: backgrounds, animations, numbers', false, libraryPanel);
+  { const lb = $('ui').lastChild; lb.addEventListener('toggle', () => { libOpen = lb.open; }); if (libOpen) lb.open = true; }
   const bg = face.els.find(isBg);
   if (bg) { const s = section('Background (tap to change)', true, () => adjustPanel(() => [bg.im.img])); s.add(() => thumb(bg.im.img, 'background')); s.init(); }
   face.els.forEach(el => {
@@ -525,7 +626,7 @@ const changed = () => allImgs(face).some(i => i !== face.preview && i.raw !== i.
 function download(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
 }
-let origBuf = null;
+let origBuf = null, libOpen = false;
 function open_(buf, name) {
   face = parse(buf.slice(0)); face.srcOrig = buf.byteLength; tick = 0;
   const id = (name.match(/\d{4,6}/g) || []).pop();
