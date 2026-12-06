@@ -13,8 +13,9 @@ progress{width:100%}pre{white-space:pre-wrap;background:#222;padding:8px;font-si
 </style></head><body>
 <h3>Watch face uploader (experimental)</h3>
 <p>For MOYOUNG-V2 watches only. Charge the watch, close Da Fit / GoBoult / Gadgetbridge, and keep this screen on. A wrong file may make the watch misbehave.</p>
+<p><a style="color:#8cf" href="editor.html">Open the face editor</a></p>
 <input type="file" id="file" accept=".bin">
-<label>Face ID (26869 belongs to working face.bin)<input type="number" id="faceid" value="26869" min="1"></label>
+<label>Face ID (filled from the file name if it ends in the ID)<input type="number" id="faceid" value="" min="1"></label>
 <button id="go">Connect and upload</button>
 <progress id="bar" value="0" max="1"></progress>
 <pre id="log"></pre>
@@ -47,6 +48,8 @@ async function upload() {
   if (!navigator.bluetooth) return log('Web Bluetooth unavailable. Use Chrome on Android over HTTPS.');
   const data = new Uint8Array(await f.arrayBuffer());
   if (!data.length) return log('File is empty.');
+  if (data[0] !== 0x23 || data[1] !== 0x00) return log('Not the face format this watch uses (must start 23 00). Not uploading.');
+  if (!(Number($('faceid').value) > 0)) return log('Enter the Face ID first.');
   $('go').disabled = true;
   let device, keep = false;
   try {
@@ -155,4 +158,9 @@ async function upload() {
   }
 }
 $('go').onclick = upload;
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  const id = f && (f.name.match(/\d{4,6}/g) || []).pop();
+  $('faceid').value = id || (f && f.name.startsWith('working face') ? '26869' : '');
+};
 </script></body></html>

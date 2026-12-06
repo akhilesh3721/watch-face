@@ -2,7 +2,7 @@
 <!--
   Watch face editor (experimental). Browser port of the pack/unpack code in
   david47k/extrathundertool (GPL-2.0-or-later); same license applies here.
-  Only checked on synthetic faces, not on real watch files. Keep your originals.
+  Opening and saving unchanged was checked on real MOY-7BF4 faces. Keep your originals.
 -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -36,7 +36,9 @@ const ELS = (() => {
     4:['day_name',[['u8','n_type'],['u16','x'],['u16','y'],['imgs',7,'imgs']]],
     5:['battery_fill',[['u16','x'],['u16','y'],['img','img'],['u8','x1'],['u8','y1'],['u8','x2'],['u8','y2'],
        ['u32','unknown0'],['u32','unknown1'],['img','img1'],['img','img2']]],
-    6:['heart_rate_num',N(18)], 7:['steps_num',N(18)], 9:['kcal_num',N(11)],
+    6:['heart_rate_num',N(18)], 7:['steps_num',N(18)], 9:['kcal_num',(b,o)=>N(b.getUint8(o+15)===1?9:11)],
+    14:['month_name',[['u16','x'],['u16','y'],['imgs',12,'imgs']]],
+    20:['unknown20',[['bytes',5,'unknown'],['imgs',2,'imgs']]],
     10:['time_hand',[['u8','h_type'],['u16','unknown_x'],['u16','unknown_y'],['img','img'],['u16','x'],['u16','y']]],
     13:['day_num',[['u8','digit_set'],['u8','align'],['u16a',4,'xys']]],
     15:['month_num',[['u8','digit_set'],['u8','align'],['u16a',4,'xys']]],
@@ -111,37 +113,43 @@ const to8888 = (px, n) => { const o = new Uint8ClampedArray(n*4);
   for (let i = 0; i < n; i++) { const p = (px[i*3+1]<<8)|px[i*3+2], r=p>>11, g=(p>>5)&63, b=p&31;
     o[i*4]=(r<<3)|(r>>2); o[i*4+1]=(g<<2)|(g>>4); o[i*4+2]=(b<<3)|(b>>2); o[i*4+3]=px[i*3]; } return o; };
 
-function imgAt(buf, dv, o) {
+function imgAt(buf, dv, o, plain) {
   const off = dv.getUint32(o,true), w = dv.getUint16(o+4,true), h = dv.getUint16(o+6,true);
+  if (plain) { // the 'dash' image is stored uncompressed, with no row table
+    const px = new Uint8Array(buf.slice(off, off + w*h*3));
+    return { w, h, ow: w, oh: h, raw: px, orig: px, off, pos: o, plain };
+  }
   const last = off + h*4 - 4, lo = dv.getUint16(last,true), ls = dv.getUint16(last+2,true);
   const total = lo + ((ls & 31) << 16) + (ls >> 5);
-  return { w, h, ow: w, oh: h, raw: new Uint8Array(buf.slice(off, off + total)) };
+  if (off + total > buf.byteLength) throw new Error('image data outside the file');
+  const raw = new Uint8Array(buf.slice(off, off + total));
+  return { w, h, ow: w, oh: h, raw, orig: raw, off, pos: o };
 }
 function parse(buf) {
   const b = new Uint8Array(buf), dv = new DataView(buf);
-  const f = { api: dv.getUint16(0,true), unk: dv.getUint16(2,true), preview: imgAt(buf, dv, 4), digits: [], els: [] };
+  const f = { src: b.slice(), preview: imgAt(buf, dv, 4), digits: [], els: [] };
   const dOff = dv.getUint16(12,true), eOff = dv.getUint16(14,true);
   if (dOff) {
     if (dv.getUint16(dOff,true) !== 0x0101) throw new Error('unexpected digits header');
     for (let o = dOff + 2, n = 0; o < eOff; o += 83, n++) {
       if (b[o] !== n) throw new Error('digit set index mismatch');
       const imgs = []; for (let i = 0; i < 10; i++) imgs.push(imgAt(buf, dv, o + 1 + 8*i));
-      f.digits.push({ unk: dv.getUint16(o+81,true), imgs });
+      f.digits.push({ imgs });
     }
   }
   for (let o = eOff; b[o] !== 0; ) {
     const id = b[o+1], def = ELS[id];
     if (!def) throw new Error('unknown element type ' + id + ' (face not supported)');
     let lay = def[1]; if (typeof lay === 'function') lay = lay(dv, o+2);
-    const el = { id, name: def[0], lay, v: {}, im: {} };
+    const el = { id, name: def[0], lay, v: {}, im: {}, at: {} };
     let p = o + 2;
     for (const t of lay) {
       const k = t[0], nm = tname(t);
+      el.at[nm] = p;
       if (k==='u8') el.v[nm] = b[p]; else if (k==='u16') el.v[nm] = dv.getUint16(p,true);
       else if (k==='u32') el.v[nm] = dv.getUint32(p,true);
-      else if (k==='bytes') el.v[nm] = b.slice(p, p+t[1]);
       else if (k==='u16a') { el.v[nm] = []; for (let i = 0; i < t[1]; i++) el.v[nm].push(dv.getUint16(p+2*i,true)); }
-      else if (k==='img') el.im[nm] = imgAt(buf, dv, p);
+      else if (k==='img') el.im[nm] = imgAt(buf, dv, p, id === 35);
       else if (k==='imgs') { el.im[nm] = []; for (let i = 0; i < t[1]; i++) el.im[nm].push(imgAt(buf, dv, p+8*i)); }
       p += tsz(t);
     }
@@ -149,38 +157,32 @@ function parse(buf) {
   }
   return f;
 }
+const allImgs = f => [f.preview, ...f.digits.flatMap(d => d.imgs), ...f.els.flatMap(el => Object.values(el.im).flat())];
+// Keep the original file layout. Only edited values and images change:
+// a new image goes in the old space if it fits, otherwise at the end of the file.
 function pack(f) {
-  const dn = f.digits.length, dhs = dn ? 2 + 83*dn : 0;
-  let total = 16 + dhs + 2;
-  for (const el of f.els) total += 2 + el.lay.reduce((s,t) => s + tsz(t), 0);
-  const align = (4 - total % 4) % 4; let boff = total + align; const blobs = [];
-  const add = img => {
-    const h = new Uint8Array(8), d = new DataView(h.buffer);
-    d.setUint32(0, boff, true); d.setUint16(4, img.w, true); d.setUint16(6, img.h, true);
-    const c = new Uint8Array(img.raw.length + (4 - img.raw.length % 4) % 4).fill(255);
-    c.set(img.raw); blobs.push(c); boff += c.length; return h;
-  };
-  const E = [], D = [];
-  const w8 = (a, v) => a.push(v & 255), w16 = (a, v) => a.push(v & 255, (v >> 8) & 255),
-        w32 = (a, v) => a.push(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255);
-  for (const el of f.els) {
-    E.push(1, el.id);
-    for (const t of el.lay) {
-      const k = t[0], nm = tname(t);
-      if (k==='u8') w8(E, el.v[nm]); else if (k==='u16') w16(E, el.v[nm]); else if (k==='u32') w32(E, el.v[nm]);
-      else if (k==='bytes') E.push(...el.v[nm]); else if (k==='u16a') el.v[nm].forEach(v => w16(E, v));
-      else if (k==='img') E.push(...add(el.im[nm])); else if (k==='imgs') el.im[nm].forEach(i => E.push(...add(i)));
-    }
+  const imgs = allImgs(f), extra = [];
+  let end = f.src.length;
+  const head = f.src.slice(), dv = new DataView(head.buffer);
+  for (const el of f.els) for (const t of el.lay) {
+    const k = t[0], nm = tname(t), p = el.at[nm];
+    if (k==='u16') dv.setUint16(p, el.v[nm], true);
+    else if (k==='u16a') el.v[nm].slice(0, t[1]).forEach((v, i) => dv.setUint16(p+2*i, v, true));
+    else if (k==='u8' && nm !== 'count') head[p] = el.v[nm];
   }
-  E.push(0, 0);
-  if (dn) { w16(D, 0x0101); f.digits.forEach((d, n) => { D.push(n); d.imgs.forEach(i => D.push(...add(i))); w16(D, d.unk); }); }
-  const pOff = boff, pv = add(f.preview), H = [];
-  w16(H, f.api); w16(H, f.unk); w32(H, pOff); w16(H, f.preview.w); w16(H, f.preview.h);
-  w16(H, dn ? 16 : 0); w16(H, 16 + dhs);
-  const head = [...H, ...D, ...E];
-  if (head.length !== total) throw new Error('header size mismatch');
-  const out = new Uint8Array(boff); out.set(head);
-  let p = total + align; for (const c of blobs) { out.set(c, p); p += c.length; }
+  for (const im of imgs) {
+    if (im.raw === im.orig) continue;
+    const shared = imgs.some(o => o !== im && o.off === im.off);
+    let off = im.off;
+    if (!shared && im.raw.length <= im.orig.length) head.set(im.raw, off);
+    else {
+      const pad = (4 - end % 4) % 4;
+      extra.push([end + pad, im.raw]); off = end + pad; end = off + im.raw.length;
+    }
+    dv.setUint32(im.pos, off, true); dv.setUint16(im.pos+4, im.w, true); dv.setUint16(im.pos+6, im.h, true);
+  }
+  const out = new Uint8Array(end); out.set(head);
+  for (const [o, raw] of extra) out.set(raw, o);
   return out;
 }
 /*END*/
@@ -234,16 +236,17 @@ function build() {
   face.els.forEach((el, k) => {
     const r = section('#' + k + ' ' + el.name);
     for (const [nm, v] of Object.entries(el.v)) {
-      if (nm === 'count' || v instanceof Uint8Array || nm.startsWith('unknown')) continue;
+      if (nm === 'count' || nm.startsWith('unknown')) continue;
       r.append(field(el.v, nm, Array.isArray(v)));
     }
-    for (const [nm, v] of Object.entries(el.im)) (Array.isArray(v) ? v : [v]).forEach((im, i) => r.append(thumb(im, nm + (Array.isArray(v) ? i : ''))));
+    if (el.id !== 35) for (const [nm, v] of Object.entries(el.im)) (Array.isArray(v) ? v : [v]).forEach((im, i) => r.append(thumb(im, nm + (Array.isArray(v) ? i : ''))));
   });
 }
 $('file').onchange = async () => {
   const f = $('file').files[0]; if (!f) return;
   try {
-    face = parse(await f.arrayBuffer()); fname = f.name.replace(/\.bin$/i, '') + '_edited.bin';
+    face = parse(await f.arrayBuffer()); const id = (f.name.match(/\d{4,6}/g) || []).pop();
+    fname = f.name.replace(/\.bin$/i, '') + ' edited' + (id ? ' ' + id : '') + '.bin';
     build(); $('dl').disabled = false;
     log('Loaded ' + f.name + ': ' + face.els.length + ' elements, ' + face.digits.length + ' digit sets.');
   } catch (e) { face = null; $('dl').disabled = true; $('ui').textContent = ''; log('Cannot read this face: ' + e.message); }

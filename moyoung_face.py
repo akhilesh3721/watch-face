@@ -12,7 +12,8 @@ GPL-2.0-or-later too. Needs: Pillow.
 
 Edit the PNGs (same or different size) and/or watchface.json, then pack.
 Image format on the watch: ARGB8565 (8-bit alpha + RGB565), row-RLE compressed.
-Only tested on synthetic faces, NOT on real watch files. Keep your originals.
+Unpacking was checked on real MOY-7BF4 faces. 'pack' rearranges the file and has
+NOT been tried on a watch; editor.html changes the original in place instead.
 """
 import hashlib
 import json
@@ -158,7 +159,9 @@ ELEMENTS = {   # id: (name, layout or callable(bin, body_offset))
                             ('img', 'img1'), ('img', 'img2')]),
     6:  ('heart_rate_num', _NUM(18)),
     7:  ('steps_num',      _NUM(18)),
-    9:  ('kcal_num',       _NUM(11)),
+    9:  ('kcal_num',       lambda b, o: _NUM(9 if b[o + 15] == 1 else 11)),
+    14: ('month_name',     [('u16', 'x'), ('u16', 'y'), ('imgs', 12, 'imgs')]),
+    20: ('unknown20',      [('bytes', 5, 'unknown'), ('imgs', 2, 'imgs')]),
     10: ('time_hand',      [('u8', 'h_type'), ('u16', 'unknown_x'), ('u16', 'unknown_y'), ('img', 'img'),
                             ('u16', 'x'), ('u16', 'y')]),
     13: ('day_num',        [('u8', 'digit_set'), ('u8', 'align'), ('u16a', 4, 'xys')]),
@@ -181,12 +184,14 @@ def _tok_size(t):
 
 # ---------------------------------------------------------------- model
 class ImgRef:
-    def __init__(self, raw, w, h):
-        self.raw, self.w, self.h = raw, w, h
+    def __init__(self, raw, w, h, plain=False):
+        self.raw, self.w, self.h, self.plain = raw, w, h, plain
 
     @staticmethod
-    def from_owh(b, o):
+    def from_owh(b, o, plain=False):
         off, w, h = u32(b, o), u16(b, o + 4), u16(b, o + 6)
+        if plain:  # the 'dash' image is stored uncompressed, with no row table
+            return ImgRef(bytes(b[off:off + w * h * 3]), w, h, True)
         last = off + h * 4 - 4
         lo, ls = u16(b, last), u16(b, last + 2)
         total = lo + ((ls & 0x1F) << 16) + (ls >> 5)
@@ -245,7 +250,7 @@ def parse(bin_: bytes):
             elif k == 'u32': el[t[1]] = u32(bin_, p)
             elif k == 'bytes': el[t[2]] = bytes(bin_[p:p + t[1]]).hex()
             elif k == 'u16a': el[t[2]] = [u16(bin_, p + 2 * i) for i in range(t[1])]
-            elif k == 'img': el['_' + t[1]] = ImgRef.from_owh(bin_, p)
+            elif k == 'img': el['_' + t[1]] = ImgRef.from_owh(bin_, p, eid == 35)
             elif k == 'imgs': el['_' + t[2]] = [ImgRef.from_owh(bin_, p + 8 * i) for i in range(t[1])]
             p += _tok_size(t)
         face['_elements'].append(el)
@@ -254,6 +259,8 @@ def parse(bin_: bytes):
 
 
 def _save_img(ref: ImgRef, folder, fname, blobs):
+    if ref.plain:
+        return {'raw': ref.raw.hex(), 'w': ref.w, 'h': ref.h}
     px = decode_rle(ref.raw, ref.w, ref.h)
     argb8565_to_png(px, ref.w, ref.h, os.path.join(folder, fname))
     with open(os.path.join(blobs, fname + '.rle'), 'wb') as f:
@@ -292,6 +299,8 @@ def unpack(bin_path, folder):
 # ---------------------------------------------------------------- pack
 def _load_img(ref, folder):
     """-> (raw rle bytes, w, h). Reuses the original compressed blob if pixels are untouched."""
+    if 'raw' in ref:
+        return bytes.fromhex(ref['raw']), ref['w'], ref['h']
     px, w, h = png_to_argb8565(os.path.join(folder, ref['file']))
     blob = os.path.join(folder, '.blobs', ref['file'] + '.rle')
     if ref.get('sha1') == hashlib.sha1(px).hexdigest() and os.path.exists(blob):
@@ -311,7 +320,9 @@ def pack(folder, out_path):
     def layout_for(el):
         eid = NAME_TO_ID[el['type']]
         lay = ELEMENTS[eid][1]
-        if callable(lay):
+        if el['type'] == 'kcal_num':
+            lay = _NUM(len(el['unknown']) // 2)
+        elif callable(lay):
             n = len(el['imgs'])
             fake = bytearray(8)
             if el['type'] == 'bar_display': fake[1] = n
@@ -392,7 +403,7 @@ def selftest(bin_path):
     shutil.rmtree(os.path.join(d, '.blobs'))
     new2 = pack(d, os.path.join(d, 'out2.bin'))
     c = parse(new2)
-    ok = all(decode_rle(x.raw, x.w, x.h) == decode_rle(y.raw, y.w, y.h)
+    ok = all(x.raw == y.raw if x.plain else decode_rle(x.raw, x.w, x.h) == decode_rle(y.raw, y.w, y.h)
              for x, y in zip(_all_imgs(a), _all_imgs(c)))
     print("re-encoded pixels identical:", ok, f"(re-encoded size {len(new2)} B)")
     shutil.rmtree(d)
