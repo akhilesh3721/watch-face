@@ -3,164 +3,986 @@
   Web port of the watch face upload in DaFup (https://github.com/VicGuy/DaFup).
   License: GPL-3.0, same as DaFup. Ported December 2026; block transfer and CRC taken from a Da Fit capture. Experimental, no warranty.
 -->
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Watch face uploader (experimental)</title>
-<style>
-body{font:16px system-ui;background:#111;color:#eee;max-width:480px;margin:auto;padding:16px}
-button,input{font:inherit;width:100%;margin:8px 0;padding:12px;box-sizing:border-box}
-progress{width:100%}pre{white-space:pre-wrap;background:#222;padding:8px;font-size:12px}
-</style></head><body>
-<h3>Watch face uploader (experimental)</h3>
-<p>For MOYOUNG-V2 watches only. Charge the watch, close Da Fit / GoBoult / Gadgetbridge, and keep this screen on. A wrong file may make the watch misbehave.</p>
-<p><a style="color:#8cf" href="editor.html">Open the face editor</a></p>
-<input type="file" id="file" accept=".bin">
-<label>Face ID (filled from the file name if it ends in the ID)<input type="number" id="faceid" value="" min="1"></label>
-<button id="go">Connect and upload</button>
-<progress id="bar" value="0" max="1"></progress>
-<pre id="log"></pre>
+<title>MOY Face — watch face uploader</title>
+<meta name="description" content="Load custom watch faces onto MOYOUNG-V2 watches straight from the browser. Pick a .bin, connect over Bluetooth, upload. No app, no account.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#06070b">
+<meta property="og:title" content="MOY Face — watch face uploader">
+<meta property="og:description" content="Put your own faces on a MOYOUNG-V2 watch. Drag, drop, connect, done.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2306070b'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%234fe3c1' stroke-width='2.5'/%3E%3Cpath d='M16 11v5l3.5 2' fill='none' stroke='%238b7cff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
 <script>
-const $ = id => document.getElementById(id);
-const log = t => { $('log').textContent += t + '\n'; };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const hex = s => Uint8Array.from(s.match(/../g), b => parseInt(b, 16));
-const toHex = a => Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+/* Set the theme before first paint so light mode never flashes dark. */
+try {
+  document.documentElement.dataset.theme =
+    localStorage.getItem("moy-theme") ||
+    (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+} catch (e) {}
+</script>
+<style>
+:root{
+  --bg:#06070b; --bg2:#0a0c13;
+  --surface:#0e1119; --surface2:#131725;
+  --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.18);
+  --text:#e9ecf2; --muted:#98a0af;
+  --accent:#4fe3c1; --accent2:#8b7cff; --accent-ink:#04211b;
+  --ok:#4ade80; --warn:#fbbf24; --err:#f87171;
+  --radius:18px;
+  --shadow:0 24px 70px -28px rgba(0,0,0,.9);
+  --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+[data-theme="light"]{
+  --bg:#f4f6fb; --bg2:#eaeef7;
+  --surface:#ffffff; --surface2:#f2f5fb;
+  --line:rgba(12,18,34,.10); --line2:rgba(12,18,34,.18);
+  --text:#0e1320; --muted:#5a6373;
+  --accent:#0f9d84; --accent2:#6b5cf0; --accent-ink:#ffffff;
+  --shadow:0 20px 50px -26px rgba(16,24,40,.45);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--bg); color:var(--text); font-family:var(--font);
+  font-size:16px; line-height:1.6; -webkit-font-smoothing:antialiased;
+  min-height:100vh; overflow-x:hidden;
+}
+::selection{background:color-mix(in srgb,var(--accent) 35%,transparent); color:var(--text)}
+a{color:var(--accent); text-decoration:none}
+a:hover{text-decoration:underline}
+h1,h2,h3{margin:0; line-height:1.12; letter-spacing:-.025em; font-weight:650}
+p{margin:0}
+:focus-visible{outline:2px solid var(--accent); outline-offset:3px; border-radius:6px}
 
-async function findChar(server, id) {
-  for (const s of await server.getPrimaryServices()) {
-    try { return await s.getCharacteristic(id); } catch (e) {}
-  }
-  throw new Error('Characteristic 0x' + id.toString(16) + ' not found');
+/* ── ambient background ─────────────────────────────── */
+.aurora{position:fixed; inset:0; z-index:-1; overflow:hidden; pointer-events:none}
+.aurora::before,.aurora::after{
+  content:""; position:absolute; width:60vmax; height:60vmax; border-radius:50%;
+  filter:blur(90px); opacity:.30; animation:drift 26s ease-in-out infinite alternate;
+}
+.aurora::before{background:radial-gradient(circle,var(--accent),transparent 62%); top:-22vmax; left:-14vmax}
+.aurora::after{background:radial-gradient(circle,var(--accent2),transparent 62%); bottom:-26vmax; right:-16vmax; animation-delay:-9s}
+[data-theme="light"] .aurora::before,[data-theme="light"] .aurora::after{opacity:.22}
+.grid-lines{
+  position:fixed; inset:0; z-index:-1; pointer-events:none;
+  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+  background-size:56px 56px; opacity:.35;
+  mask-image:radial-gradient(ellipse 70% 50% at 50% 0%,#000 20%,transparent 75%);
+  -webkit-mask-image:radial-gradient(ellipse 70% 50% at 50% 0%,#000 20%,transparent 75%);
+}
+@keyframes drift{
+  from{transform:translate3d(0,0,0) scale(1)}
+  to{transform:translate3d(6vmax,4vmax,0) scale(1.15)}
 }
 
-function crc16(bytes) {
-  let c = 0xfeea;
-  for (const b of bytes) {
-    c ^= b << 8;
-    for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xffff;
-  }
-  return c;
+/* ── shell ──────────────────────────────────────────── */
+.wrap{max-width:1100px; margin:0 auto; padding:0 22px}
+.nav{
+  position:sticky; top:0; z-index:20; backdrop-filter:blur(14px) saturate(140%);
+  background:color-mix(in srgb,var(--bg) 72%,transparent);
+  border-bottom:1px solid var(--line);
+}
+.nav-in{display:flex; align-items:center; gap:18px; height:64px}
+.brand{display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:-.02em; color:var(--text)}
+.brand:hover{text-decoration:none}
+.brand svg{display:block}
+.nav-links{margin-left:auto; display:flex; align-items:center; gap:4px}
+.nav-links a{
+  color:var(--muted); font-size:14.5px; font-weight:520; padding:8px 12px; border-radius:10px;
+  transition:color .18s, background .18s;
+}
+.nav-links a:hover{color:var(--text); background:var(--surface2); text-decoration:none}
+.icon-btn{
+  display:grid; place-items:center; width:38px; height:38px; border-radius:11px;
+  border:1px solid var(--line); background:var(--surface); color:var(--muted); cursor:pointer;
+  transition:.18s;
+}
+.icon-btn:hover{color:var(--text); border-color:var(--line2)}
+[data-theme="dark"] .sun{display:none}
+[data-theme="light"] .moon{display:none}
+
+/* ── hero ───────────────────────────────────────────── */
+.hero{display:grid; grid-template-columns:1.05fr .95fr; gap:56px; align-items:center; padding:76px 0 60px}
+.eyebrow{
+  display:inline-flex; align-items:center; gap:9px; font-size:12.5px; font-weight:600;
+  letter-spacing:.10em; text-transform:uppercase; color:var(--accent);
+  border:1px solid color-mix(in srgb,var(--accent) 34%,transparent);
+  background:color-mix(in srgb,var(--accent) 9%,transparent);
+  padding:6px 12px; border-radius:999px; margin-bottom:22px;
+}
+.eyebrow .pulse{
+  width:6px; height:6px; border-radius:50%; background:var(--accent);
+  box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 70%,transparent);
+  animation:pulse 2.4s ease-out infinite;
+}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 60%,transparent)}70%{box-shadow:0 0 0 9px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.hero h1{font-size:clamp(2.4rem,5.2vw,3.9rem); font-weight:700}
+.hero h1 .grad{
+  background:linear-gradient(100deg,var(--accent),var(--accent2) 82%);
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+}
+.lede{color:var(--muted); font-size:1.07rem; max-width:46ch; margin-top:18px}
+.cta{display:flex; flex-wrap:wrap; gap:12px; margin-top:30px}
+.btn{
+  appearance:none; border:0; cursor:pointer; font:inherit; font-weight:600; font-size:15px;
+  display:inline-flex; align-items:center; justify-content:center; gap:9px;
+  padding:13px 22px; border-radius:13px; color:var(--accent-ink);
+  background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 62%,var(--accent2)));
+  box-shadow:0 10px 26px -12px color-mix(in srgb,var(--accent) 70%,transparent);
+  transition:transform .16s, box-shadow .2s, filter .2s;
+}
+.btn:hover{transform:translateY(-1px); filter:brightness(1.06)}
+.btn:active{transform:translateY(0)}
+.btn[disabled]{opacity:.5; cursor:not-allowed; transform:none; filter:grayscale(.25)}
+.btn.ghost{
+  background:var(--surface); color:var(--text); border:1px solid var(--line);
+  box-shadow:none; backdrop-filter:blur(8px);
+}
+.btn.ghost:hover{border-color:var(--line2); background:var(--surface2)}
+.btn.small{padding:8px 13px; font-size:13px; border-radius:10px}
+.hero-facts{display:flex; flex-wrap:wrap; gap:22px; margin-top:34px; padding-top:24px; border-top:1px solid var(--line)}
+.fact{font-size:13px; color:var(--muted)}
+.fact b{display:block; color:var(--text); font-size:15px; font-weight:620; letter-spacing:-.01em}
+
+/* ── watch mock ─────────────────────────────────────── */
+.watch-stage{display:grid; place-items:center; position:relative; min-height:420px}
+.watch-stage::before{
+  content:""; position:absolute; inset:8% 12%; border-radius:50%;
+  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 22%,transparent),transparent 68%);
+  filter:blur(38px);
+}
+.watch{
+  position:relative; width:min(300px,72vw); padding:11px; border-radius:46px;
+  background:linear-gradient(160deg,#232a3b,#0b0e16 55%,#1a2030);
+  border:1px solid rgba(255,255,255,.14);
+  box-shadow:var(--shadow), inset 0 1px 0 rgba(255,255,255,.16);
+  animation:float 7s ease-in-out infinite;
+}
+[data-theme="light"] .watch{
+  background:linear-gradient(160deg,#3a4256,#171c28 55%,#2b3242);
+  border-color:rgba(255,255,255,.22);
+}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+.strap{
+  position:absolute; left:50%; width:52%; transform:translateX(-50%); z-index:-1;
+  background:linear-gradient(180deg,#1a1f2b,#0d1017); border:1px solid rgba(255,255,255,.08);
+}
+.strap.top{top:-72px; height:80px; border-radius:16px 16px 6px 6px}
+.strap.bottom{bottom:-72px; height:80px; border-radius:6px 6px 16px 16px}
+.screen{
+  position:relative; aspect-ratio:240/283; border-radius:36px; overflow:hidden;
+  background:radial-gradient(ellipse at 50% 18%,#131a2a,#070a10 70%);
+  display:grid; place-items:center; padding:14px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.06), inset 0 0 40px rgba(0,0,0,.7);
+}
+.screen svg{position:absolute; inset:0; width:100%; height:100%}
+.screen-in{position:relative; text-align:center; display:grid; gap:2px}
+.wf-time{
+  font-family:var(--mono); font-size:clamp(2.5rem,7.4vw,3.05rem); font-weight:600;
+  letter-spacing:-.04em; color:#f2f5fa; line-height:1; font-variant-numeric:tabular-nums;
+  text-shadow:0 0 26px color-mix(in srgb,var(--accent) 45%,transparent);
+}
+.wf-sec{font-family:var(--mono); font-size:.8rem; color:var(--accent); letter-spacing:.16em; margin-top:5px}
+.wf-date{font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; color:#8e97a8; margin-top:9px}
+.wf-tag{
+  position:absolute; bottom:14px; left:0; right:0; text-align:center;
+  font-size:.6rem; letter-spacing:.22em; text-transform:uppercase; color:#5d6776;
+}
+.wf-tag .live-dot{
+  display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--ok);
+  margin-right:6px; vertical-align:middle; animation:blink 2s steps(1) infinite;
+}
+@keyframes blink{50%{opacity:.25}}
+
+/* ── sections ───────────────────────────────────────── */
+section{scroll-margin-top:86px}
+.section-head{max-width:60ch; margin-bottom:28px}
+.section-head h2{font-size:clamp(1.5rem,3vw,2rem)}
+.section-head p{color:var(--muted); margin-top:10px; font-size:.98rem}
+.steps{display:grid; grid-template-columns:repeat(auto-fit,minmax(215px,1fr)); gap:16px; padding:8px 0 64px}
+.step{
+  position:relative; padding:24px 22px; border-radius:var(--radius);
+  background:linear-gradient(170deg,var(--surface2),var(--surface));
+  border:1px solid var(--line); overflow:hidden;
+  transition:transform .22s, border-color .22s;
+}
+.step:hover{transform:translateY(-3px); border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+.step-n{
+  font-family:var(--mono); font-size:.72rem; font-weight:600; letter-spacing:.12em;
+  color:color-mix(in srgb,var(--accent) 78%,var(--muted)); margin-bottom:16px; display:block;
+}
+.step h3{font-size:1.02rem; margin-bottom:7px}
+.step p{color:var(--muted); font-size:.88rem; line-height:1.55}
+.step::after{
+  content:""; position:absolute; inset:0 0 auto; height:1px;
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 55%,transparent),transparent);
 }
 
-async function upload() {
-  const f = $('file').files[0];
-  if (!f) return log('Choose a .bin face file first.');
-  if (!navigator.bluetooth) return log('Web Bluetooth unavailable. Use Chrome on Android over HTTPS.');
-  const data = new Uint8Array(await f.arrayBuffer());
-  if (!data.length) return log('File is empty.');
-  if ((data[0] !== 0x23 && data[0] !== 0x2e) || data[1] !== 0x00) return log('Not the face format this watch uses (must start 23 00 or 2e 00). Not uploading.');
-  if (!(Number($('faceid').value) > 0)) return log('Enter the Face ID first.');
-  $('go').disabled = true;
-  let device, keep = false;
-  try {
-    device = await navigator.bluetooth.requestDevice({
-      acceptAllDevices: true, optionalServices: [0x180a, 0x180d, 0x180f, 0xfeea, 0xfee7] });
-    const server = await device.gatt.connect();
-    const info = await server.getPrimaryService(0x180a);
-    const man = await (await info.getCharacteristic(0x2a29)).readValue();
-    const name = new TextDecoder().decode(man).replace(/\0/g, '');
-    if (name !== 'MOYOUNG-V2') throw new Error('Not MOYOUNG-V2: ' + name);
+/* ── uploader ───────────────────────────────────────── */
+.uploader{
+  display:grid; grid-template-columns:1.06fr .94fr; gap:30px;
+  padding:30px; border-radius:24px;
+  background:linear-gradient(175deg,color-mix(in srgb,var(--surface2) 88%,transparent),var(--surface));
+  border:1px solid var(--line); box-shadow:var(--shadow);
+  scroll-margin-top:88px;
+}
+.up-head{display:flex; align-items:center; gap:12px; margin-bottom:18px}
+.up-head h2{font-size:1.16rem}
+.pill{
+  margin-left:auto; display:inline-flex; align-items:center; gap:7px;
+  font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+  padding:5px 11px; border-radius:999px; border:1px solid var(--line2); color:var(--muted);
+  background:var(--surface); white-space:nowrap;
+}
+.pill .dot{width:6px; height:6px; border-radius:50%; background:currentColor}
+.pill[data-state="ready"]{color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.pill[data-state="busy"]{color:var(--warn); border-color:color-mix(in srgb,var(--warn) 40%,transparent)}
+.pill[data-state="busy"] .dot{animation:blink 1.1s steps(1) infinite}
+.pill[data-state="done"]{color:var(--ok); border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.pill[data-state="error"]{color:var(--err); border-color:color-mix(in srgb,var(--err) 40%,transparent)}
 
+.drop{
+  display:grid; place-items:center; text-align:center; gap:5px; cursor:pointer;
+  padding:34px 20px; border-radius:16px; border:1.5px dashed var(--line2);
+  background:color-mix(in srgb,var(--surface2) 60%,transparent);
+  transition:border-color .2s, background .2s, transform .2s;
+}
+.drop:hover{border-color:color-mix(in srgb,var(--accent) 55%,transparent); background:color-mix(in srgb,var(--accent) 6%,var(--surface2))}
+.drop.over{border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--surface2)); transform:scale(1.012)}
+.drop svg{color:var(--accent); margin-bottom:6px}
+.drop b{font-weight:600; font-size:.98rem}
+.drop span{color:var(--muted); font-size:.83rem}
+.drop .hint{font-size:.72rem; letter-spacing:.04em; color:var(--muted); opacity:.8; margin-top:2px}
+
+.filechip{
+  display:none; align-items:center; gap:12px; margin-top:12px; padding:12px 14px;
+  border-radius:13px; border:1px solid var(--line); background:var(--surface2);
+}
+.filechip[data-on="1"]{display:flex}
+.filechip .fc-ico{
+  width:34px; height:34px; flex:0 0 34px; display:grid; place-items:center; border-radius:9px;
+  background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent);
+}
+.filechip .fc-body{min-width:0; flex:1}
+.filechip .fc-name{font-size:.86rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.filechip .fc-meta{font-size:.74rem; color:var(--muted); font-family:var(--mono)}
+.fc-badge{
+  font-size:10.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
+  padding:4px 8px; border-radius:6px; white-space:nowrap;
+}
+.fc-badge.good{color:var(--ok); background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.fc-badge.bad{color:var(--err); background:color-mix(in srgb,var(--err) 14%,transparent)}
+
+.field{margin-top:18px}
+.field label{display:block; font-size:.78rem; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin-bottom:7px}
+.field .row{display:flex; gap:10px}
+input[type="number"],input[type="text"]{
+  width:100%; font:inherit; font-family:var(--mono); font-size:.92rem; color:var(--text);
+  background:var(--surface2); border:1px solid var(--line2); border-radius:11px; padding:11px 13px;
+  transition:border-color .18s, box-shadow .18s;
+}
+input[type="number"]:focus,input[type="text"]:focus{
+  outline:none; border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);
+}
+input::placeholder{color:var(--muted); opacity:.7}
+.field .sub{font-size:.75rem; color:var(--muted); margin-top:6px; min-height:1.1em}
+.field .sub.bad{color:var(--err)}
+#go{width:100%; margin-top:20px; padding:15px 22px; font-size:15.5px}
+
+.prog{display:none; margin-top:18px}
+.prog[data-on="1"]{display:block}
+.prog-top{display:flex; justify-content:space-between; font-size:.78rem; color:var(--muted); margin-bottom:7px}
+.prog-top b{color:var(--text); font-family:var(--mono); font-variant-numeric:tabular-nums}
+.track{height:7px; border-radius:99px; background:var(--surface2); overflow:hidden; border:1px solid var(--line)}
+.track .fill{
+  height:100%; width:0%; border-radius:99px;
+  background:linear-gradient(90deg,var(--accent),var(--accent2));
+  transition:width .28s ease;
+  box-shadow:0 0 14px color-mix(in srgb,var(--accent) 60%,transparent);
+}
+.phase{display:flex; gap:14px; margin-top:14px; flex-wrap:wrap}
+.phase span{display:flex; align-items:center; gap:6px; font-size:.74rem; color:var(--muted)}
+.phase i{
+  width:14px; height:14px; border-radius:50%; border:1px solid var(--line2);
+  display:grid; place-items:center; font-style:normal; font-size:9px; color:transparent;
+}
+.phase span[data-on="1"]{color:var(--text)}
+.phase span[data-on="1"] i{
+  border-color:var(--accent); background:color-mix(in srgb,var(--accent) 22%,transparent); color:var(--accent);
+}
+
+/* console */
+.panel{
+  display:flex; flex-direction:column; min-height:300px; border-radius:16px;
+  border:1px solid var(--line); background:color-mix(in srgb,var(--bg2) 92%,transparent); overflow:hidden;
+}
+.panel-head{
+  display:flex; align-items:center; gap:8px; padding:11px 14px; border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--surface2) 70%,transparent);
+}
+.panel-head .t{font-size:.76rem; font-weight:600; letter-spacing:.09em; text-transform:uppercase; color:var(--muted)}
+.panel-head .spacer{margin-left:auto}
+.console{
+  flex:1; overflow:auto; padding:13px 14px; font-family:var(--mono); font-size:12.3px; line-height:1.72;
+  max-height:340px; min-height:180px; scrollbar-width:thin;
+}
+.console .line{display:flex; gap:10px; white-space:pre-wrap; word-break:break-word; animation:linein .22s ease}
+@keyframes linein{from{opacity:0; transform:translateY(3px)}to{opacity:1; transform:none}}
+.console .ts{color:var(--muted); opacity:.62; flex:0 0 auto}
+.console .msg{min-width:0}
+.console .l-ok .msg{color:var(--ok)}
+.console .l-warn .msg{color:var(--warn)}
+.console .l-err .msg{color:var(--err)}
+.console .l-step .msg{color:var(--accent)}
+.console .empty{color:var(--muted); opacity:.75; font-style:italic}
+.notes{margin-top:18px; font-size:.8rem; color:var(--muted); line-height:1.6}
+.notes b{color:var(--text); font-weight:600}
+.notes ul{margin:8px 0 0; padding-left:18px; display:grid; gap:5px}
+
+/* footer */
+footer{margin-top:70px; border-top:1px solid var(--line); padding:30px 0 56px; color:var(--muted); font-size:.84rem}
+.foot-in{display:flex; flex-wrap:wrap; gap:14px 30px; align-items:center; justify-content:space-between}
+.foot-links{display:flex; flex-wrap:wrap; gap:16px}
+.foot-links a{color:var(--muted)}
+.foot-links a:hover{color:var(--text)}
+.lic{font-size:.76rem; opacity:.85}
+
+/* modal + toast */
+dialog{
+  border:1px solid var(--line2); border-radius:20px; padding:0; background:var(--surface); color:var(--text);
+  max-width:min(430px,92vw); box-shadow:0 40px 90px -30px rgba(0,0,0,.85);
+}
+dialog::backdrop{background:rgba(3,5,10,.62); backdrop-filter:blur(6px)}
+.dlg{padding:26px}
+.dlg h3{font-size:1.1rem; margin-bottom:9px}
+.dlg p{color:var(--muted); font-size:.9rem; font-family:var(--mono); word-break:break-word}
+.dlg-actions{display:flex; gap:10px; justify-content:flex-end; margin-top:22px}
+.toast-wrap{position:fixed; left:50%; bottom:26px; transform:translateX(-50%); z-index:60; display:grid; gap:8px; width:max-content; max-width:92vw}
+.toast{
+  padding:11px 16px; border-radius:12px; font-size:.86rem; font-weight:500;
+  background:var(--surface); border:1px solid var(--line2); box-shadow:var(--shadow);
+  display:flex; align-items:center; gap:9px; animation:tin .26s ease;
+}
+.toast::before{content:""; width:7px; height:7px; border-radius:50%; background:var(--accent); flex:0 0 auto}
+.toast.err::before{background:var(--err)}
+.toast.ok::before{background:var(--ok)}
+@keyframes tin{from{opacity:0; transform:translateY(10px) scale(.98)}to{opacity:1; transform:none}}
+
+/* reveal */
+.reveal{opacity:0; transform:translateY(14px); animation:rise .7s cubic-bezier(.2,.7,.3,1) forwards}
+.d1{animation-delay:.05s}.d2{animation-delay:.13s}.d3{animation-delay:.21s}.d4{animation-delay:.3s}
+@keyframes rise{to{opacity:1; transform:none}}
+
+@media (max-width:900px){
+  .hero{grid-template-columns:1fr; gap:36px; padding:52px 0 44px}
+  .watch-stage{min-height:0; order:-1; padding:12px 0 72px}
+  .uploader{grid-template-columns:1fr; padding:22px; gap:24px}
+  .panel{min-height:220px}
+  .nav-links a:not(.keep){display:none}
+}
+@media (max-width:520px){
+  .hero h1{font-size:2.2rem}
+  .cta .btn{flex:1 1 100%}
+  .hero-facts{gap:16px}
+  .filechip{flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important}
+  .reveal{opacity:1; transform:none}
+}
+</style>
+</head>
+<body>
+<div class="aurora"></div>
+<div class="grid-lines"></div>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="MOY Face home">
+      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="10.5" fill="none" stroke="var(--accent)" stroke-width="2.4"/>
+        <path d="M16 10v6l4 2.4" fill="none" stroke="var(--accent2)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      <span>MOY Face</span>
+    </a>
+    <nav class="nav-links" aria-label="Main">
+      <a class="keep" href="#upload">Uploader</a>
+      <a href="editor.html">Editor</a>
+      <a href="https://github.com/akhilesh3721/watch-face" target="_blank" rel="noopener">GitHub</a>
+      <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle colour theme" title="Toggle theme">
+        <svg class="moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.1 5.1l1.4 1.4M17.5 17.5l1.4 1.4M18.9 5.1l-1.4 1.4M6.5 17.5l-1.4 1.4"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="wrap">
+    <section class="hero">
+      <div>
+        <span class="eyebrow reveal"><span class="pulse"></span>MOYOUNG-V2 · Web Bluetooth</span>
+        <h1 class="reveal d1">Your watch.<br><span class="grad">Your faces.</span></h1>
+        <p class="lede reveal d2">Swap the face on a MOYOUNG-V2 watch straight from the browser. Drop in a <code>.bin</code>, connect over Bluetooth, watch the blocks fly. No app install, no account, no cable.</p>
+        <div class="cta reveal d3">
+          <button class="btn" id="pickBtn" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+            Choose a face file
+          </button>
+          <a class="btn ghost" href="editor.html">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 20h4l10-10a2.5 2.5 0 0 0-3.5-3.5L4.5 16.5 4 20z"/></svg>
+            Open the editor
+          </a>
+        </div>
+        <div class="hero-facts reveal d4">
+          <div class="fact"><b>240 × 283</b>face resolution</div>
+          <div class="fact"><b>10 KB</b>block transfer</div>
+          <div class="fact"><b>CRC checked</b>before activation</div>
+        </div>
+      </div>
+
+      <div class="watch-stage">
+        <div class="watch" aria-hidden="true">
+          <div class="strap top"></div>
+          <div class="strap bottom"></div>
+          <div class="screen">
+            <svg viewBox="0 0 240 283" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="var(--accent)"/>
+                  <stop offset="1" stop-color="var(--accent2)"/>
+                </linearGradient>
+              </defs>
+              <circle cx="120" cy="141" r="104" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="5"/>
+              <circle id="secRing" cx="120" cy="141" r="104" fill="none" stroke="url(#ringGrad)" stroke-width="5"
+                      stroke-linecap="round" transform="rotate(-90 120 141)"
+                      stroke-dasharray="653.45" stroke-dashoffset="653.45"/>
+            </svg>
+            <div class="screen-in">
+              <div class="wf-time" id="wfTime">--:--</div>
+              <div class="wf-sec" id="wfSec">00</div>
+              <div class="wf-date" id="wfDate">—</div>
+            </div>
+            <div class="wf-tag"><span class="live-dot"></span>live preview</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how" aria-labelledby="how-h">
+      <div class="section-head">
+        <h2 id="how-h">Three steps, about a minute</h2>
+        <p>This is an experimental tool built from a Da Fit capture. It works, but treat every upload as unverified until you see the face on your wrist.</p>
+      </div>
+      <div class="steps">
+        <div class="step"><span class="step-n">01</span><h3>Pick a .bin</h3><p>Drop a MOYOUNG-V2 face file. The face ID is read from the file name when it ends in one.</p></div>
+        <div class="step"><span class="step-n">02</span><h3>Connect</h3><p>Chrome on Android, over HTTPS, Bluetooth on, watch awake and close by.</p></div>
+        <div class="step"><span class="step-n">03</span><h3>Upload</h3><p>The watch requests 10 KB blocks; the CRC is verified before it activates the face.</p></div>
+      </div>
+    </section>
+
+    <section class="uploader" id="upload" aria-labelledby="up-h">
+      <div class="up-main">
+        <div class="up-head">
+          <h2 id="up-h">Uploader</h2>
+          <span class="pill" id="statePill" data-state="idle"><span class="dot"></span><span id="stateText">Idle</span></span>
+        </div>
+
+        <label class="drop" id="drop" for="file" tabindex="0">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.5 1.6A3.9 3.9 0 0 1 17.5 17"/><path d="M12 12.5V21m0-8.5L9.2 15.3M12 12.5l2.8 2.8"/>
+          </svg>
+          <b id="dropTitle">Drop your .bin here</b>
+          <span>or click to browse</span>
+          <span class="hint">MOYOUNG-V2 face files only · nothing is uploaded to a server</span>
+        </label>
+        <input type="file" id="file" accept=".bin" hidden>
+
+        <div class="filechip" id="chip" data-on="0">
+          <div class="fc-ico">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+          </div>
+          <div class="fc-body">
+            <div class="fc-name" id="chipName">face.bin</div>
+            <div class="fc-meta" id="chipMeta">—</div>
+          </div>
+          <span class="fc-badge good" id="chipBadge">ready</span>
+        </div>
+
+        <div class="field">
+          <label for="faceid">Face ID</label>
+          <div class="row">
+            <input type="number" id="faceid" min="1" inputmode="numeric" placeholder="e.g. 26869" autocomplete="off">
+          </div>
+          <div class="sub" id="idHint">Detected from the file name — adjust if your watch expects another slot.</div>
+        </div>
+
+        <button class="btn" id="go" type="button">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 4v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+          <span id="goText">Connect and upload</span>
+        </button>
+
+        <div class="prog" id="prog" data-on="0" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Upload progress">
+          <div class="prog-top"><span id="progLabel">Starting…</span><b id="progPct">0%</b></div>
+          <div class="track"><div class="fill" id="progFill"></div></div>
+          <div class="phase" aria-hidden="true">
+            <span data-phase="1" data-on="0"><i>✓</i>Selected</span>
+            <span data-phase="2" data-on="0"><i>✓</i>Connected</span>
+            <span data-phase="3" data-on="0"><i>✓</i>Transferred</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <span class="t">Activity</span>
+          <span class="spacer"></span>
+          <button class="btn ghost small" id="copyLog" type="button">Copy</button>
+          <button class="btn ghost small" id="clearLog" type="button">Clear</button>
+        </div>
+        <div class="console" id="log" role="log" aria-live="polite" aria-label="Upload activity"></div>
+        <div class="notes">
+          <b>Before you start:</b>
+          <ul>
+            <li>Charge the watch and keep this screen awake.</li>
+            <li>Close Da Fit, GoBoult and Gadgetbridge — they hold the connection.</li>
+            <li>A wrong file can make the watch misbehave. Keep your originals.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    <div class="wrap foot-in">
+      <div>
+        <div class="lic">Experimental · GPL-3.0 · no warranty</div>
+        <div class="lic">Block transfer and CRC from a Da Fit capture, ported from DaFup.</div>
+      </div>
+      <div class="foot-links">
+        <a href="editor.html">Face editor</a>
+        <a href="https://github.com/VicGuy/DaFup" target="_blank" rel="noopener">DaFup</a>
+        <a href="https://github.com/david47k/extrathundertool" target="_blank" rel="noopener">extrathundertool</a>
+        <a href="https://github.com/Waseem-Almoliky/c29-facehub" target="_blank" rel="noopener">c29-facehub</a>
+      </div>
+    </div>
+  </footer>
+</main>
+
+<div class="toast-wrap" id="toasts" aria-live="polite"></div>
+
+<dialog id="confirmDlg">
+  <div class="dlg">
+    <h3 id="dlgTitle">Upload this face?</h3>
+    <p id="dlgBody"></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" id="dlgNo" type="button">Cancel</button>
+      <button class="btn" id="dlgYes" type="button">Upload</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = id => document.getElementById(id);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const hex = s => Uint8Array.from(s.match(/../g), b => parseInt(b, 16));
+  const toHex = a => Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
+  const bytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : (n / 1024).toFixed(1) + " KB";
+
+  /* ── theme ─────────────────────────────────────────── */
+  const root = document.documentElement;
+  const stored = (() => { try { return localStorage.getItem("moy-theme"); } catch (e) { return null; } })();
+  root.dataset.theme = stored || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  $("themeBtn").addEventListener("click", () => {
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("moy-theme", next); } catch (e) {}
+    document.querySelector('meta[name="theme-color"]').setAttribute("content", next === "dark" ? "#06070b" : "#f4f6fb");
+  });
+
+  /* ── live watch preview ────────────────────────────── */
+  const wfTime = $("wfTime"), wfSec = $("wfSec"), wfDate = $("wfDate"), secRing = $("secRing");
+  const CIRC = 653.45;
+  let lastTime = "";
+  function tickWatch() {
+    const d = new Date();
+    const hhmm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    if (hhmm !== lastTime) { wfTime.textContent = hhmm; lastTime = hhmm; }
+    wfSec.textContent = String(d.getSeconds()).padStart(2, "0");
+    const s = d.getSeconds() + d.getMilliseconds() / 1000;
+    secRing.style.strokeDashoffset = (CIRC * (1 - s / 60)).toFixed(1);
+    wfDate.textContent = d.toLocaleDateString(undefined, { weekday: "short", day: "2-digit", month: "short" });
+    setTimeout(tickWatch, 120);
+  }
+  tickWatch();
+
+  /* ── activity log ──────────────────────────────────── */
+  const logEl = $("log");
+  let logLines = [];
+  function log(msg, level) {
+    if (!logLines.length) logEl.innerHTML = "";
+    const ti = new Date().toLocaleTimeString(undefined, { hour12: false });
+    const line = document.createElement("div");
+    line.className = "line l-" + (level || "info");
+    const ts = document.createElement("span");
+    ts.className = "ts"; ts.textContent = ti;
+    const tx = document.createElement("span");
+    tx.className = "msg"; tx.textContent = msg;
+    line.append(ts, tx);
+    logEl.append(line);
+    logEl.scrollTop = logEl.scrollHeight;
+    logLines.push(ti + "  " + msg);
+  }
+  function emptyLog() {
+    logLines = [];
+    logEl.innerHTML = '<div class="empty">No activity yet — pick a face file to begin.</div>';
+  }
+  emptyLog();
+
+  $("clearLog").addEventListener("click", () => { emptyLog(); toast("Activity cleared"); });
+  $("copyLog").addEventListener("click", async () => {
+    if (!logLines.length) return toast("Nothing to copy yet", "err");
+    const text = logLines.join("\n");
     try {
-      const bat = await (await findChar(server, 0x2a19)).readValue();
-      log('Watch battery: ' + bat.getUint8(0) + '%');
-    } catch (e) { log('Battery level unreadable.'); }
-    const ctrl = await findChar(server, 0xfee2);
-    const send = await findChar(server, 0xfee6);
-    const ntf = await findChar(server, 0xfee3);
-    const queue = [];
-    ntf.addEventListener('characteristicvaluechanged', e => {
-      const m = toHex(new Uint8Array(e.target.value.buffer));
-      if (m.startsWith('feea200974') || m.startsWith('feea200774')) queue.push(m);
-      if (m.startsWith('feea200629')) log('Active face reported: ' + parseInt(m.slice(10, 12), 16));
-    });
-    const nextMessage = async () => {
-      for (let t = 0; t < 200; t++) {
-        if (queue.length) return queue.shift();
-        await sleep(50);
-      }
-      throw new Error('Watch stopped responding');
-    };
-    await ntf.startNotifications();
-    // Da Fit also subscribes to these before it talks to the watch.
-    for (const id of [0x2a37, 0xfee1, 0x2a19]) {
-      try { await (await findChar(server, id)).startNotifications(); }
-      catch (e) { log('Could not subscribe 0x' + id.toString(16)); }
+      await navigator.clipboard.writeText(text);
+      toast("Copied " + logLines.length + " lines", "ok");
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.append(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+      toast("Copied activity", "ok");
     }
+  });
 
-    if (!confirm('Upload ' + f.name + ' (' + data.length + ' bytes)?')) return log('Cancelled.');
-    const sendAll = async list => {
-      for (const c of list) {
-        await ctrl.writeValueWithoutResponse(hex(c));
-        await sleep(140);
-      }
-    };
-    // Requests Da Fit made just before starting.
-    await sendAll(['feea2006b206', 'feea200539', 'feea20052f', 'feea20063b03',
-      'feea20058e', 'feea20052b', 'feea2006ba01']);
-    await sleep(500);
-    const start = new Uint8Array(9);
-    start.set(hex('feea200974'));
-    new DataView(start.buffer).setUint32(5, data.length, false);
-    await ctrl.writeValueWithoutResponse(start);
-    await sleep(140);
-    // Requests Da Fit made right after starting (one settings write left out).
-    await sendAll(['feea200625ff', 'feea200585', 'feea20068702', 'feea20058d',
-      'feea20068703', 'feea20058c', 'feea2006f200']);
-
-    // The watch asks for one 10240-byte block at a time, then reports a CRC.
-    let next = 0;
-    for (;;) {
-      const m = await nextMessage();
-      if (m.startsWith('feea200974ffff')) {
-        const got = parseInt(m.slice(14, 18), 16);
-        if (next * 10240 < data.length) throw new Error('Watch finished early');
-        if (got !== crc16(data)) throw new Error('CRC mismatch, not activating');
-        break;
-      }
-      const index = parseInt(m.slice(10, 14), 16);
-      if (index !== next) throw new Error('Unexpected block ' + index);
-      const block = data.slice(index * 10240, (index + 1) * 10240);
-      if (!block.length) throw new Error('Watch asked past the end of the file');
-      for (let i = 0; i < block.length; i += 244) {
-        const part = block.slice(i, i + 244);
-        if (send.properties && send.properties.write) {
-          await send.writeValueWithResponse(part);
-          await sleep(3);
-        } else {
-          await send.writeValueWithoutResponse(part);
-          await sleep(20);
-        }
-      }
-      next++;
-      $('bar').value = Math.min(next * 10240, data.length) / data.length;
-    }
-    // Confirm, then register the face ID. Da Fit sends B4 11 after each transfer;
-    // see also github.com/Waseem-Almoliky/c29-facehub.
-    await ctrl.writeValueWithoutResponse(hex('feea20097400000000'));
-    await sleep(2000);
-    const reg = new Uint8Array(10);
-    reg.set(hex('feea200ab411'));
-    new DataView(reg.buffer).setUint32(6, Number($('faceid').value), true);
-    await ctrl.writeValueWithoutResponse(reg);
-    await sleep(1500);
-    await ctrl.writeValueWithoutResponse(hex('feea20061906'));
-    await sleep(1500);
-    await ctrl.writeValueWithoutResponse(hex('feea200529'));
-    await sleep(1500);
-    keep = true;
-    log('Done: the watch CRC matched. (v8) Still connected: check the watch, then close this tab.');
-  } catch (e) {
-    log('Stopped: ' + e.message);
-  } finally {
-    if (!keep && device && device.gatt.connected) device.gatt.disconnect();
-    $('go').disabled = keep;
+  /* ── toasts ────────────────────────────────────────── */
+  function toast(msg, kind) {
+    const el = document.createElement("div");
+    el.className = "toast" + (kind ? " " + kind : "");
+    el.textContent = msg;
+    $("toasts").append(el);
+    setTimeout(() => { el.style.transition = "opacity .25s, transform .25s"; el.style.opacity = "0"; el.style.transform = "translateY(6px)"; }, 2600);
+    setTimeout(() => el.remove(), 2950);
   }
-}
-$('go').onclick = upload;
-$('file').onchange = () => {
-  const f = $('file').files[0];
-  const id = f && (f.name.match(/\d{4,6}/g) || []).pop();
-  $('faceid').value = id || (f && f.name.startsWith('working face') ? '26869' : '');
-};
-</script></body></html>
+
+  /* ── state machine ─────────────────────────────────── */
+  const pill = $("statePill"), stateText = $("stateText"), goBtn = $("go"), goText = $("goText");
+  let busy = false;
+  function setState(state, label) {
+    pill.dataset.state = state;
+    stateText.textContent = label;
+  }
+  function setPhase(n) {
+    document.querySelectorAll(".phase span").forEach(el => {
+      el.dataset.on = Number(el.dataset.phase) <= n ? "1" : "0";
+    });
+  }
+  function setProgress(frac, label) {
+    const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+    $("prog").dataset.on = "1";
+    $("prog").setAttribute("aria-valuenow", String(pct));
+    $("progFill").style.width = pct + "%";
+    $("progPct").textContent = pct + "%";
+    if (label) $("progLabel").textContent = label;
+  }
+  function setBusy(on) {
+    busy = on;
+    goBtn.disabled = on;
+    goText.textContent = on ? "Working…" : "Connect and upload";
+  }
+
+  /* ── file handling ─────────────────────────────────── */
+  const drop = $("drop"), fileInput = $("file"), chip = $("chip");
+  const dropTitle = $("dropTitle");
+  const chipName = $("chipName"), chipMeta = $("chipMeta"), chipBadge = $("chipBadge");
+  const idInput = $("faceid"), idHint = $("idHint");
+  let current = null;
+
+  const isFaceFile = data => data.length > 1 &&
+    ((data[0] === 0x23 && data[1] === 0x00) || (data[0] === 0x2e && data[1] === 0x00));
+
+  async function setFile(f) {
+    if (!f) return;
+    current = f;
+    const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
+    const good = isFaceFile(head);
+    chip.dataset.on = "1";
+    chipName.textContent = f.name;
+    chipMeta.textContent = bytes(f.size) + " · " + (head.length ? toHex(head).toUpperCase() : "??");
+    chipBadge.className = "fc-badge " + (good ? "good" : "bad");
+    chipBadge.textContent = good ? "face file" : "unexpected";
+    dropTitle.textContent = "Replace the file";
+
+    if (!good) {
+      log("That file does not start with 23 00 or 2e 00 — probably not a MOYOUNG-V2 face.", "warn");
+      idHint.textContent = "This does not look like a face file. Double-check it before uploading.";
+      idHint.classList.add("bad");
+    } else {
+      idHint.classList.remove("bad");
+      idHint.textContent = "Detected from the file name — adjust if your watch expects another slot.";
+    }
+
+    const matches = (f.name.match(/\d{4,6}/g) || []);
+    const id = matches.pop() || (f.name.startsWith("working face") ? "26869" : "");
+    if (id) {
+      idInput.value = id;
+      log("Face ID " + id + " taken from the file name.", "step");
+    } else if (!idInput.value) {
+      idHint.textContent = "No ID in the file name — type the face slot manually.";
+    }
+    if (good) {
+      setState("ready", "Ready");
+      setPhase(1);
+      if (!busy) log("Loaded " + f.name + " (" + bytes(f.size) + ").", "ok");
+    }
+  }
+
+  fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
+
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.add("over");
+  }));
+  ["dragleave", "dragend"].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.remove("over");
+  }));
+  drop.addEventListener("drop", e => {
+    e.preventDefault(); drop.classList.remove("over");
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) { fileInput.files = e.dataTransfer.files; setFile(f); }
+  });
+  drop.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
+  });
+
+  $("pickBtn").addEventListener("click", () => {
+    $("upload").scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => fileInput.click(), 260);
+  });
+
+  idInput.addEventListener("input", () => {
+    if (idInput.value && Number(idInput.value) > 0) idHint.classList.remove("bad");
+  });
+
+  /* ── confirm dialog ────────────────────────────────── */
+  const dlg = $("confirmDlg");
+  function ask(title, body) {
+    if (typeof dlg.showModal !== "function") return Promise.resolve(confirm(title + "\n\n" + body));
+    $("dlgTitle").textContent = title;
+    $("dlgBody").textContent = body;
+    return new Promise(resolve => {
+      const finish = v => { $("dlgYes").onclick = $("dlgNo").onclick = null; dlg.close(); resolve(v); };
+      $("dlgYes").onclick = () => finish(true);
+      $("dlgNo").onclick = () => finish(false);
+      dlg.oncancel = e => { e.preventDefault(); finish(false); };
+      dlg.showModal();
+    });
+  }
+
+  /* ── BLE protocol helpers ──────────────────────────── */
+  async function findChar(server, id) {
+    for (const s of await server.getPrimaryServices()) {
+      try { return await s.getCharacteristic(id); } catch (e) {}
+    }
+    throw new Error("Characteristic 0x" + id.toString(16) + " not found");
+  }
+
+  function crc16(data) {
+    let c = 0xfeea;
+    for (const b of data) {
+      c ^= b << 8;
+      for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xffff;
+    }
+    return c;
+  }
+
+  /* ── upload ────────────────────────────────────────── */
+  async function upload() {
+    const f = current;
+    if (!f) { log("Choose a .bin face file first.", "warn"); toast("Pick a face file first", "err"); return; }
+    if (!navigator.bluetooth) {
+      log("Web Bluetooth unavailable. Use Chrome on Android over HTTPS.", "err");
+      toast("Web Bluetooth not available here", "err");
+      return;
+    }
+
+    let data;
+    try { data = new Uint8Array(await f.arrayBuffer()); }
+    catch (e) { log("Could not read the file: " + e.message, "err"); return; }
+
+    if (!data.length) { log("File is empty.", "err"); return; }
+    if (!isFaceFile(data)) {
+      log("Not the face format this watch uses (must start 23 00 or 2e 00). Not uploading.", "err");
+      return;
+    }
+    const faceId = Number(idInput.value);
+    if (!(faceId > 0)) {
+      log("Enter the Face ID first.", "warn");
+      idInput.focus();
+      return;
+    }
+
+    setBusy(true);
+    setProgress(0, "Requesting device…");
+    setState("busy", "Connecting");
+    setPhase(1);
+
+    let device, keep = false;
+    try {
+      device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: [0x180a, 0x180d, 0x180f, 0xfeea, 0xfee7]
+      });
+      log("Device chosen: " + (device.name || "(unnamed)") + ". Connecting…", "step");
+      const server = await device.gatt.connect();
+
+      const info = await server.getPrimaryService(0x180a);
+      const man = await (await info.getCharacteristic(0x2a29)).readValue();
+      const name = new TextDecoder().decode(man).replace(/\0/g, "");
+      if (name !== "MOYOUNG-V2") throw new Error("Not MOYOUNG-V2: " + name);
+      log("Confirmed watch: " + name, "ok");
+
+      try {
+        const bat = await (await findChar(server, 0x2a19)).readValue();
+        log("Watch battery: " + bat.getUint8(0) + "%", "ok");
+      } catch (e) { log("Battery level unreadable.", "warn"); }
+
+      const ctrl = await findChar(server, 0xfee2);
+      const send = await findChar(server, 0xfee6);
+      const ntf = await findChar(server, 0xfee3);
+      const queue = [];
+
+      ntf.addEventListener("characteristicvaluechanged", e => {
+        const m = toHex(new Uint8Array(e.target.value.buffer));
+        if (m.startsWith("feea200974") || m.startsWith("feea200774")) queue.push(m);
+        if (m.startsWith("feea200629")) log("Active face reported: " + parseInt(m.slice(10, 12), 16), "step");
+      });
+
+      const nextMessage = async () => {
+        for (let t = 0; t < 200; t++) {
+          if (queue.length) return queue.shift();
+          await sleep(50);
+        }
+        throw new Error("Watch stopped responding");
+      };
+
+      await ntf.startNotifications();
+      // Da Fit also subscribes to these before it talks to the watch.
+      for (const id of [0x2a37, 0xfee1, 0x2a19]) {
+        try { await (await findChar(server, id)).startNotifications(); }
+        catch (e) { log("Could not subscribe 0x" + id.toString(16), "warn"); }
+      }
+      setPhase(2);
+      setState("busy", "Ready to send");
+
+      const ok = await ask("Upload " + f.name + "?", bytes(data.length) + " → face slot " + faceId + ". The watch will verify a CRC before activating it.");
+      if (!ok) { log("Cancelled.", "warn"); setState("ready", "Cancelled"); return; }
+
+      setState("busy", "Transferring");
+      setProgress(0, "Sending handshake…");
+
+      const sendAll = async list => {
+        for (const c of list) {
+          await ctrl.writeValueWithoutResponse(hex(c));
+          await sleep(140);
+        }
+      };
+      // Requests Da Fit made just before starting.
+      await sendAll(["feea2006b206", "feea200539", "feea20052f", "feea20063b03",
+        "feea20058e", "feea20052b", "feea2006ba01"]);
+      await sleep(500);
+
+      const start = new Uint8Array(9);
+      start.set(hex("feea200974"));
+      new DataView(start.buffer).setUint32(5, data.length, false);
+      await ctrl.writeValueWithoutResponse(start);
+      await sleep(140);
+
+      // Requests Da Fit made right after starting (one settings write left out).
+      await sendAll(["feea200625ff", "feea200585", "feea20068702", "feea20058d",
+        "feea20068703", "feea20058c", "feea2006f200"]);
+
+      // The watch asks for one 10240-byte block at a time, then reports a CRC.
+      let next = 0;
+      for (;;) {
+        const m = await nextMessage();
+        if (m.startsWith("feea200974ffff")) {
+          const got = parseInt(m.slice(14, 18), 16);
+          if (next * 10240 < data.length) throw new Error("Watch finished early");
+          if (got !== crc16(data)) throw new Error("CRC mismatch, not activating");
+          log("CRC matched — face accepted.", "ok");
+          break;
+        }
+        const index = parseInt(m.slice(10, 14), 16);
+        if (index !== next) throw new Error("Unexpected block " + index);
+        const block = data.slice(index * 10240, (index + 1) * 10240);
+        if (!block.length) throw new Error("Watch asked past the end of the file");
+        for (let i = 0; i < block.length; i += 244) {
+          const part = block.slice(i, i + 244);
+          if (send.properties && send.properties.write) {
+            await send.writeValueWithResponse(part);
+            await sleep(3);
+          } else {
+            await send.writeValueWithoutResponse(part);
+            await sleep(20);
+          }
+        }
+        next++;
+        const frac = Math.min(next * 10240, data.length) / data.length;
+        setProgress(frac, "Block " + next + " of " + Math.ceil(data.length / 10240));
+      }
+
+      // Confirm, then register the face ID. Da Fit sends B4 11 after each transfer;
+      // see also github.com/Waseem-Almoliky/c29-facehub.
+      setProgress(1, "Activating face…");
+      await ctrl.writeValueWithoutResponse(hex("feea20097400000000"));
+      await sleep(2000);
+      const reg = new Uint8Array(10);
+      reg.set(hex("feea200ab411"));
+      new DataView(reg.buffer).setUint32(6, faceId, true);
+      await ctrl.writeValueWithoutResponse(reg);
+      await sleep(1500);
+      await ctrl.writeValueWithoutResponse(hex("feea20061906"));
+      await sleep(1500);
+      await ctrl.writeValueWithoutResponse(hex("feea200529"));
+      await sleep(1500);
+
+      keep = true;
+      setPhase(3);
+      setState("done", "Done");
+      setProgress(1, "Done — check the watch");
+      log("Done: the watch CRC matched. Still connected: check the watch, then close this tab.", "ok");
+      toast("Face uploaded and verified", "ok");
+      $("go").disabled = true;
+      goText.textContent = "Uploaded";
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      log("Stopped: " + msg, "err");
+      setState("error", "Failed");
+      toast(msg, "err");
+      if (/user cancelled|chooser/i.test(msg)) setState("idle", "Idle");
+    } finally {
+      if (!keep && device && device.gatt.connected) device.gatt.disconnect();
+      if (!keep) { setBusy(false); }
+    }
+  }
+
+  goBtn.addEventListener("click", upload);
+
+  /* keyboard: focus the drop zone with "u" */
+  document.addEventListener("keydown", e => {
+    if (e.key === "u" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      drop.focus();
+      drop.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  });
+})();
+</script>
+</body>
+</html>
